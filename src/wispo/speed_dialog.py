@@ -40,7 +40,7 @@ class SpeedDialog:
         self.sample = Gtk.Label(label="English sample · 6 s", xalign=0, hexpand=True,
                                 ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=26)
         source.append(self.sample)
-        choose = Gtk.Button(label="Choose WAV…", css_classes=["btn-learn"])
+        choose = Gtk.Button(label="Choose WAV…", css_classes=["btn-pill"])
         choose.connect("clicked", self._choose_wav)
         source.append(choose)
         box.append(source)
@@ -75,7 +75,7 @@ class SpeedDialog:
         self.status = Gtk.Label(xalign=0, wrap=True, max_width_chars=64)
         status_row.append(self.status)
         box.append(status_row)
-        self.progress = Gtk.ProgressBar(css_classes=["sidebar-loading-bar"])
+        self.progress = Gtk.ProgressBar(css_classes=["wispo-progress"])
         box.append(self.progress)
         box.append(Gtk.Label(
             label="Lower is better. Streaming finalization measures the wait after you release the shortcut.\n"
@@ -83,14 +83,14 @@ class SpeedDialog:
             xalign=0, css_classes=["speed-note"],
         ))
         actions = Gtk.Box(spacing=10)
-        self.retry = Gtk.Button(label="Run again", css_classes=["btn-learn"])
+        self.retry = Gtk.Button(label="Run again", css_classes=["btn-pill"])
         self.retry.connect("clicked", self._start)
         actions.append(self.retry)
         actions.append(Gtk.Box(hexpand=True))
-        self.cancel = Gtk.Button(css_classes=["btn-learn"])
+        self.cancel = Gtk.Button(css_classes=["btn-pill"])
         self.cancel.connect("clicked", lambda *_: self.window.close())
         actions.append(self.cancel)
-        self.use = Gtk.Button(css_classes=["btn-save-purple"])
+        self.use = Gtk.Button(css_classes=["btn-charcoal"])
         self.use.connect("clicked", self._apply)
         actions.append(self.use)
         box.append(actions)
