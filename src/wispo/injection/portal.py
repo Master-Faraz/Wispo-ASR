@@ -21,7 +21,8 @@ from jeepney.bus_messages import MatchRule, message_bus
 from jeepney.io.blocking import open_dbus_connection
 
 from wispo.injection.base import TextInjector
-from wispo.injection.keymap import KEY_LEFTCTRL, KEY_LEFTSHIFT, key_events
+from wispo.injection.clipboard import ClipboardError, paste_text
+from wispo.injection.keymap import KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_V, key_events, needs_paste
 
 _BUS = "org.freedesktop.portal.Desktop"
 _PATH = "/org/freedesktop/portal/desktop"
@@ -134,6 +135,16 @@ class PortalKeyboard(TextInjector):
             return
         if self._session is None or self._conn is None:
             self.open()
+        if needs_paste(text):
+            try:
+                paste_text(text, self._paste_shortcut)
+            except PortalError:
+                # A failed portal session must be reopened on the next phrase.
+                self.close()
+                raise
+            except ClipboardError as exc:
+                raise PortalError(str(exc)) from exc
+            return
         try:
             self._do_insert(text)
         except PortalError:
@@ -143,24 +154,30 @@ class PortalKeyboard(TextInjector):
             self.open()
             self._do_insert(text)
 
+    def _paste_shortcut(self) -> None:
+        # Do not retry a partially delivered paste. The editor could receive
+        # the same sentence twice. Always release both keys on portal failure.
+        try:
+            self._notify(KEY_LEFTCTRL, 1)
+            try:
+                self._notify(KEY_V, 1)
+            finally:
+                self._notify(KEY_V, 0)
+        finally:
+            self._notify(KEY_LEFTCTRL, 0)
+
     def _do_insert(self, text: str) -> None:
-        events = key_events(text, ignore_unsupported=True, unicode_input=True)
-        ctrl_down = False
+        events = key_events(text, ignore_unsupported=True)
         try:
             for code, state in events:
-                if code == KEY_LEFTCTRL and state:
-                    ctrl_down = True
                 self._notify(code, state)
-                if code == KEY_LEFTCTRL and not state:
-                    ctrl_down = False
                 if state == 0:
                     time.sleep(self.key_gap_s)
         finally:
-            for key in (KEY_LEFTSHIFT, KEY_LEFTCTRL) if ctrl_down else (KEY_LEFTSHIFT,):
-                try:
-                    self._notify(key, 0)
-                except PortalError:
-                    pass
+            try:
+                self._notify(KEY_LEFTSHIFT, 0)
+            except PortalError:
+                pass
 
     def close(self) -> None:
         session, self._session = self._session, None

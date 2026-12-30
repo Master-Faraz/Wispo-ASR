@@ -6,13 +6,13 @@ audio:
 asr:
   backend: tinyasr
   model: tinyasr.en
-  model_path: models/tinyasr/hi-mr-ur.tzf
+  model_path: models/tinyasr/en-ru-uk.tzf
   device: auto
   quantization: fp16
   threads: 4
   language: en
   gpu_device: 0
-  tinyasr_language: hi
+  tinyasr_language: auto
   tinyasr_candidates:
   - en
   - hi

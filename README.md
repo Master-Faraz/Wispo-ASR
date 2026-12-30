@@ -78,7 +78,7 @@ Before installing, provide the host components that cannot be safely bundled: th
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv python3-gi gir1.2-gtk-4.0 libasound2
+sudo apt install -y python3 python3-venv python3-gi gir1.2-gtk-4.0 libasound2 wl-clipboard
 ```
 
 Install Intel oneAPI as described in [Step 4](#step-4--install-the-intel-oneapi-sycl-compiler) and [Step 5](#step-5--install-onemkl-and-level-zero-development-files) below. The current native build dynamically links oneAPI runtime libraries even when `asr.device: cpu` is selected.
@@ -136,6 +136,7 @@ Wispo is a Linux desktop application.
 - Python 3.12 or newer and [`uv`](https://docs.astral.sh/uv/).
 - GTK4 and PyGObject (`python3-gi`, `gir1.2-gtk-4.0`).
 - ALSA development and runtime libraries. PipeWire with its ALSA plugin is recommended.
+- For Unicode paste on Wayland, install `wl-clipboard` (`wl-copy` and `wl-paste`).
 - A desktop portal implementation that supports the RemoteDesktop keyboard permission (GNOME ships one).
 - `cmake`, a C/C++ build toolchain, and `curl`.
 - A compatible `whisper.cpp` source tree at `third_party/whisper.cpp`.
@@ -497,7 +498,7 @@ See [the configuration reference](docs/configuration.md) for all options and tun
 
 ## Known Limitations
 
-- **Keyboard compatibility.** Wispo assumes a US layout and uses Ctrl+Shift+U for Unicode characters such as Hindi letters. This requires support in the focused application or input method. Other apps may interpret the shortcut differently or type hex digits. The clipboard stays untouched.
+- **Text insertion.** Wispo types US keyboard text directly. For Hindi and other characters outside the keymap, it temporarily puts the full phrase on the Wayland clipboard and presses Ctrl+V. Clipboard managers may retain the phrase. Wispo restores one supported clipboard format when it still owns the selection, so rich formatting may be lost.
 - **Intel Arc GPU only for GPU acceleration.** NPU, NVIDIA CUDA, and Vulkan backends are not implemented.
 - **Linux only.** macOS and Windows are not supported by the current implementation.
 - **GNOME tray icon requires an extension.** The status icon uses the `org.kde.StatusNotifierItem` protocol, which requires the [AppIndicator Support](https://extensions.gnome.org/extension/615/appindicator-support/) GNOME Shell extension to be visible in the top bar. Without it, the service still runs — you just won't see the tray icon.
@@ -550,7 +551,7 @@ Either set `asr.device: cpu` in `wispo.yaml`, or investigate the Level Zero driv
 Install the [AppIndicator Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension. The service is running regardless; use the settings window or `--quit` flag.
 
 **Text is not being typed / an unsupported-character error is logged**
-The injection keymap is US QWERTY only. A character outside that layout aborts the insertion. Use supported characters or update the keymap before retrying.
+For Hindi and other Unicode text, check that you are using Wayland, that `wl-clipboard` is installed and that the focused app accepts Ctrl+V. Some terminals use a different shortcut. Wispo skips the paste if it cannot back up the current clipboard format. Copy plain text and try again.
 
 ---
 

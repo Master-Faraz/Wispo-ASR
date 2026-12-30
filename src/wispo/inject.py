@@ -3,7 +3,7 @@
     uv run python -m wispo.inject "hello from Wispo"
 
 Allow the permission dialog if GNOME shows one, focus a text field, and the
-sentence is typed there. The clipboard is not used.
+sentence is typed there. Unicode phrases use a temporary Wayland clipboard paste.
 """
 
 from __future__ import annotations

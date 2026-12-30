@@ -91,7 +91,7 @@ This is one SYCL-enabled native build, not independently documented CPU and GPU 
 
 `PortalKeyboard` creates an XDG RemoteDesktop session and asks for keyboard permission. It normalizes typographic characters (curly quotes, dashes, ellipses, non-breaking spaces) to US ASCII equivalents, translates them to evdev keycodes, and sends them via `NotifyKeyboardKeycode` to the active portal session. It persists a restore token with mode `0600` so a desktop can restore consent in later runs.
 
-For characters outside the US layout, Wispo sends Ctrl+Shift+U, hexadecimal digits and a space. This depends on Unicode entry support in the target app or input method. Text insertion also requires portal access and keyboard permission.
+When a phrase contains characters outside the keymap after punctuation normalization, the entire original phrase goes to `wl-copy` as UTF-8 on stdin. Wispo verifies the selection with `wl-paste`, sends one Ctrl+V via the portal and waits for the application to read it. The temporary owner exits when another application takes the clipboard. While still the owner, Wispo restores a single previous format (files, image or text) or clears a previously empty clipboard. Unrecognized clipboard formats abort the paste. Clipboard history tools may retain the transcript. This path requires Wayland, `wl-clipboard` and a target app that accepts Ctrl+V.
 
 ### UI and desktop integration
 
