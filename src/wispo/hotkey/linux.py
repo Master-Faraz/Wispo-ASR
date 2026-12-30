@@ -247,6 +247,7 @@ class HoldChord:
         self.groups = tuple(codes_for(name) for name in self.keys)
         self.description = format_chord(self.keys)
         self.held = threading.Event()
+        self.wakeup: threading.Event | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="wispo-chord", daemon=True)
         self._fds: list[int] = []
@@ -326,7 +327,7 @@ class HoldChord:
                         fds_to_poll = list(self._fds)
                     if not fds_to_poll:
                         continue
-                    readable, _, _ = select.select(fds_to_poll, [], [], 0.05)
+                    readable, _, _ = select.select(fds_to_poll, [], [], 0.5)
                 except (ValueError, OSError):
                     with self._lock:
                         dead = [fd for fd in self._fds if not _is_fd_valid(fd)]
@@ -362,6 +363,8 @@ class HoldChord:
                                 self._down.discard(code)
                             if chord_satisfied(self._down, self.groups):
                                 self.held.set()
+                                if self.wakeup is not None:
+                                    self.wakeup.set()
                             else:
                                 self.held.clear()
 

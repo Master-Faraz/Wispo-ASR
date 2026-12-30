@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from logging.handlers import RotatingFileHandler
 
 from jeepney import DBusAddress, new_method_call
 from jeepney.bus_messages import message_bus
@@ -56,6 +57,7 @@ def _run() -> int:
 
     GLib.set_prgname(APP_ID)
     stop_event = threading.Event()
+    wakeup = threading.Event()
     sleep_event = threading.Event()
     reload_queue: queue.Queue = queue.Queue()
     ui: dict = {}
@@ -70,6 +72,7 @@ def _run() -> int:
             if about_to_sleep:
                 logging.info("system is preparing to suspend; pausing listener")
                 sleep_event.set()
+                wakeup.set()
             else:
                 logging.info("system resumed from suspend; re-arming listener")
                 sleep_event.clear()
@@ -89,6 +92,7 @@ def _run() -> int:
 
     def request_quit() -> None:
         stop_event.set()
+        wakeup.set()
         GLib.idle_add(application.quit)
 
     def open_settings() -> None:
@@ -117,7 +121,11 @@ def _run() -> int:
     from wispo.hud import FloatingPillHUD
 
     application = gtk.Application(application_id=APP_ID)
-    settings = SettingsApp(gtk, on_quit=request_quit, on_save_config=reload_queue.put)
+    def request_reload(config) -> None:
+        reload_queue.put(config)
+        wakeup.set()
+
+    settings = SettingsApp(gtk, on_quit=request_quit, on_save_config=request_reload)
     hud = FloatingPillHUD(gtk)
 
     def on_activate(app) -> None:
@@ -142,7 +150,7 @@ def _run() -> int:
     application.connect("activate", on_activate)
     worker = threading.Thread(
         target=_listen,
-        args=(stop_event, status, hud, settings, reload_queue, sleep_event),
+        args=(stop_event, status, hud, settings, reload_queue, sleep_event, wakeup),
         name="wispo-listen",
     )
     worker.start()
@@ -150,6 +158,7 @@ def _run() -> int:
         application.run([])
     finally:
         stop_event.set()
+        wakeup.set()
         if system_bus is not None and sleep_sub_id is not None:
             try:
                 system_bus.signal_unsubscribe(sleep_sub_id)
@@ -163,6 +172,20 @@ def _run() -> int:
     return 0
 
 
+def _can_insert(
+    ready: threading.Event | None,
+    stop: threading.Event,
+    suspended: threading.Event | None,
+) -> bool:
+    """Wait for the HUD to hide, aborting if the service is shutting down."""
+    if ready is not None:
+        while not ready.wait(timeout=0.1):
+            if stop.is_set() or (suspended is not None and suspended.is_set()):
+                return False
+    # Final decoding and the GTK callback can both outlive the recording.
+    return not stop.is_set() and not (suspended is not None and suspended.is_set())
+
+
 def _listen(
     stop_event: threading.Event,
     status,
@@ -170,6 +193,7 @@ def _listen(
     settings=None,
     reload_queue: queue.Queue | None = None,
     sleep_event: threading.Event | None = None,
+    wakeup: threading.Event | None = None,
 ) -> None:
     from gi.repository import GLib
 
@@ -226,6 +250,7 @@ def _listen(
             request_keyboard()
 
         hold = HoldChord(config.hotkey.keys)
+        hold.wakeup = wakeup
         hold.start()
         if status is not None:
             status.set_state("idle")
@@ -235,7 +260,7 @@ def _listen(
                 if sleep_event is not None and sleep_event.is_set():
                     if recording:
                         try:
-                            app.stop_recording()
+                            app.stop_recording(discard=True)
                         except Exception:
                             pass
                         recording = False
@@ -312,6 +337,7 @@ def _listen(
                         if new_chord != old_chord:
                             try:
                                 replacement = HoldChord(new_config.hotkey.keys)
+                                replacement.wakeup = wakeup
                                 replacement.start()
                                 hold.stop()
                                 hold = replacement
@@ -369,9 +395,7 @@ def _listen(
                         if settings is not None and pending_cfg != new_config:
                             settings._idle(settings.restore_settings, pending_cfg, new_config)
                         app.config = config = new_config
-                if not app.engine.loaded:
-                    time.sleep(0.05)
-                elif hold.held.is_set():
+                if app.engine.loaded and hold.held.is_set():
                     if not recording:
                         logging.info("hotkey down: recording started")
                         app.start_recording()
@@ -386,26 +410,43 @@ def _listen(
                         hud.set_audio_level(app.last_audio_level)
                         if live and config.streaming.preview and isinstance(event, Partial):
                             hud.set_preview(event.text)
+                    event = None
                 elif recording:
+                    released = time.perf_counter()
                     logging.info("hotkey up: stopping recording and finalizing")
                     if status is not None:
                         status.set_state("processing")
-                    if hud is not None:
-                        hud.start_processing()
+                    ready = hud.finish(wait_hide=False) if hud is not None else None
                     text = app.stop_recording()
                     recording = False
+                    decoded = time.perf_counter()
                     if status is not None:
                         status.set_state("idle")
-                    if hud is not None:
-                        hud.finish()
-                    _inject_final(keyboard, text, dictionary)
+                    try:
+                        if not _can_insert(ready, stop_event, sleep_event):
+                            continue
+                        inserting = time.perf_counter()
+                        if _inject_final(keyboard, text, dictionary) and settings is not None:
+                            settings.last_timings = tuple(round((t - released) * 1000) for t in (
+                                decoded, inserting, time.perf_counter()
+                            ))
+                    finally:
+                        text = ""
                 else:
-                    time.sleep(0.02)
+                    # A pending signal stays set until this turn consumes it,
+                    # including a press that races the check above.
+                    if wakeup is not None:
+                        wakeup.wait()
+                        wakeup.clear()
+                    elif app.engine.loaded:
+                        hold.held.wait(timeout=0.25)
+                    else:
+                        stop_event.wait(0.25)
             except Exception as exc:
                 logging.error("recording cycle failed (%s)", type(exc).__name__)
                 if recording:
                     try:
-                        app.stop_recording()
+                        app.stop_recording(discard=True)
                     except Exception:
                         pass
                     recording = False
@@ -423,9 +464,9 @@ def _listen(
         return
     finally:
         if recording:
-            app.stop_recording()
+            app.stop_recording(discard=True)
         if hud is not None:
-            hud.finish()
+            hud.finish(wait_hide=False)
         if hold is not None:
             hold.stop()
         app.capture.stop()
@@ -470,7 +511,9 @@ def _call(method: str) -> bool:
 
 def _configure_log() -> None:
     folder = state_dir()
-    handlers: list[logging.Handler] = [logging.FileHandler(folder / "service.log")]
+    handlers: list[logging.Handler] = [RotatingFileHandler(
+        folder / "service.log", maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"
+    )]
     if sys.stderr.isatty():
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=handlers)

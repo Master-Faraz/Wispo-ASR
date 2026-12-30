@@ -136,7 +136,7 @@ def transcribe_main(argv: list[str] | None = None) -> int:
                     _print_final(text)
                     print(f"Hold {args.key} to talk again.")
             else:
-                time.sleep(0.02)
+                hold.held.wait(timeout=0.25)
     except KeyboardInterrupt:
         print()
         if recording:
@@ -164,7 +164,7 @@ def _print_final(text: str) -> None:
     print()
 
 
-def _inject_final(keyboard, text: str, dictionary) -> None:
+def _inject_final(keyboard, text: str, dictionary) -> bool:
     import logging
 
     from wispo.injection.keymap import UnsupportedCharacter
@@ -172,14 +172,16 @@ def _inject_final(keyboard, text: str, dictionary) -> None:
 
     if not text or text.strip() in ("[BLANK_AUDIO]", "[blank_audio]"):
         logging.info("no speech heard to inject")
-        return
+        return False
     text = dictionary.process(text)
     try:
         keyboard.insert(text)
         logging.info("text injected successfully")
+        return True
     except (PortalError, UnsupportedCharacter) as exc:
         # Injection errors can include characters from the user's dictation.
         logging.error("could not type the sentence (%s)", type(exc).__name__)
+        return False
 
 
 def benchmark_main(argv: list[str] | None = None) -> int:

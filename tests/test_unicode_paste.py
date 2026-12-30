@@ -80,3 +80,18 @@ def test_unknown_clipboard_format_is_left_alone(keyboard, selection):
     selection.stdin.write.assert_not_called()
     keyboard._notify.assert_not_called()
     clipboard._restore.assert_not_called()
+
+
+def test_key_pacing_accounts_for_portal_round_trips(keyboard, monkeypatch):
+    clock = [0.0]
+
+    def advance(duration):
+        clock[0] += duration
+
+    keyboard.key_gap_s = 0.002
+    keyboard._notify.side_effect = lambda *_: advance(0.0006)
+    monkeypatch.setattr("wispo.injection.portal.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("wispo.injection.portal.time.sleep", advance)
+    keyboard.insert("abc")
+    # Three intervals plus the safety release of Shift.
+    assert clock[0] == pytest.approx(3 * 0.002 + 0.0006)

@@ -21,7 +21,6 @@ from __future__ import annotations
 import math
 import sys
 import threading
-import time
 from typing import Optional
 
 try:
@@ -230,41 +229,34 @@ class FloatingPillHUD:
 
         GLib.idle_add(_apply)
 
-    def finish(self, wait_hide: bool = True) -> None:
-        """Call when transcription completes and text is ready to inject.
-        
-        Runs a snappy exit animation, hides the window to ensure the compositor
-        restores focus to the target application, and completes.
-        """
+    def finish(self, wait_hide: bool = True) -> threading.Event:
+        """Return a signal for safe insertion once the compositor has regained focus."""
+        ready = threading.Event()
         with self._lock:
             self._preview = ""
             self._state = "closing"
             self._target_anim = 0.0
 
-        hide_event = threading.Event()
-
-        def _apply() -> bool:
-            self._start_timer()
-
-            # Schedule hiding after snappy 100ms contract animation
-            def _hide_window() -> bool:
-                if self._window is not None:
-                    self._window.set_visible(False)
-                with self._lock:
-                    self._state = "idle"
-                    self._anim_progress = 0.0
-                self._stop_timer()
-                hide_event.set()
-                return False
-
-            GLib.timeout_add(100, _hide_window)
+        def hide() -> bool:
+            with self._lock:
+                if self._state != "closing":
+                    ready.set()
+                    return False
+                self._state = "idle"
+                self._anim_progress = 0.0
+            if self._window is not None:
+                self._window.set_visible(False)
+                self._preview_label.set_text("")
+            self._stop_timer()
+            # Give Mutter one frame to restore focus. Both timers can run
+            # while the listener is finalizing speech.
+            GLib.timeout_add(20, ready.set)
             return False
 
-        GLib.idle_add(_apply)
+        GLib.timeout_add(100, hide)
         if wait_hide:
-            hide_event.wait(timeout=0.25)
-            # Brief yield to let Mutter restore focus to the target window
-            time.sleep(0.02)
+            ready.wait(timeout=0.27)
+        return ready
 
     def close(self) -> None:
         """Cleanup overlay on app exit."""

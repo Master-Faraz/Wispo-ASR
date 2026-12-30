@@ -24,6 +24,8 @@ from wispo.asr.packs import LANGUAGES
 from wispo.asr.tinyasr import installed_languages
 from wispo.asr.tinyasr import library_path as tinyasr_library_path
 from wispo.audio.capture import AudioCapture
+from wispo.audio.vad import EnergyVad
+from wispo.metrics import process_rss_mb
 from wispo.audio.sources import _node_name, parse_wpctl_sources, resolve_mic
 from wispo.config import DictionaryEntry, HotkeyConfig, load_config, save_user_settings
 from wispo.desktop import APP_ID, autostart_path, set_autostart
@@ -209,7 +211,8 @@ class SettingsApp:
         self._engine_state = "initializing"
         self._engine_title = "Loading Engine..."
         self._engine_sub = ""
-        self._engine_ready_summary = "Ready"
+        self._engine_info = ""
+        self.last_timings = None
         self._loading_percent = 0
         self._transient_status_id: int | None = None
 
@@ -252,6 +255,7 @@ class SettingsApp:
         self._is_testing_mic = False
         self._test_capture: AudioCapture | None = None
         self._test_timer_id: int | None = None
+        self._filter_pauses = None
         self._meter_level = 0.0
         self._meter_target = 0.0
 
@@ -304,6 +308,8 @@ class SettingsApp:
 
     def _make_svg(self, name: str, pixel_size: int | None = None):
         img = self.gtk.Image.new_from_paintable(self._svg_paintable(name, pixel_size))
+        if name.startswith("win_") or name in {"github", "bug", "sparkles", "linkedin", "chevron_down", "chevron_right"}:
+            img.add_css_class("ink-icon")
         if pixel_size is not None:
             img.set_pixel_size(pixel_size)
         img.set_halign(self.gtk.Align.CENTER)
@@ -356,6 +362,13 @@ class SettingsApp:
         display = Gdk.Display.get_default()
         if display is not None:
             provider = self.gtk.CssProvider()
+            if provider.find_property("prefers-color-scheme"):
+                from gi.repository import GObject
+
+                self.gtk.Settings.get_default().bind_property(
+                    "gtk-interface-color-scheme", provider, "prefers-color-scheme",
+                    GObject.BindingFlags.SYNC_CREATE,
+                )
             provider.load_from_data(_SETTINGS_CSS.encode("utf-8"))
             self.gtk.StyleContext.add_provider_for_display(
                 display,
@@ -395,7 +408,8 @@ class SettingsApp:
         cfg = self._config
         code = self._tiny_code()
         candidates = tuple(k for k, check in self._tiny_checks.items() if check.get_active())
-        candidates_dirty = (code == "auto" and candidates != cfg.asr.tinyasr_candidates)
+        saved = cfg.asr.tinyasr_candidates or tuple(self._tiny_checks)
+        candidates_dirty = code == "auto" and set(candidates) != set(saved)
         return any((
             self._hardware_threads != cfg.asr.threads,
             code != cfg.asr.tinyasr_language,
@@ -403,6 +417,7 @@ class SettingsApp:
             self._tiny_live.get_active() != cfg.streaming.tinyasr_live,
             self._tiny_preview.get_active() != cfg.streaming.preview,
             self._selected_audio_device != cfg.audio.device,
+            self._filter_pauses is not None and self._filter_pauses.get_active() != cfg.vad.filter_pauses,
             round(self._vad_rms_threshold, 4) != round(cfg.vad.rms_threshold, 4),
             self._vad_hangover_ms != cfg.vad.hangover_ms,
             round(self._vad_highpass_hz, 1) != round(cfg.vad.highpass_hz, 1),
@@ -424,7 +439,7 @@ class SettingsApp:
             self._status_label.set_text("Unsaved changes")
         elif self._engine_state == "ready":
             self._set_dot_state("ready")
-            self._status_label.set_text(self._engine_ready_summary)
+            self._status_label.set_text("Ready  ⓘ")
         else:
             self._set_dot_state("loading")
             pct = f" · {self._loading_percent}%" if self._loading_percent > 0 else ""
@@ -581,6 +596,23 @@ class SettingsApp:
 
         return bar
 
+    def _engine_details(self, popover) -> None:
+        gtk = self.gtk
+        content = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8, css_classes=["details-body"])
+
+        def line(text, style="row-sub"):
+            content.append(gtk.Label(label=text, xalign=0, css_classes=[style], wrap=True, max_width_chars=46))
+
+        line(self._engine_info if self._engine_state == "ready" else self._engine_title, "section-heading")
+        line(f"Wispo memory · {process_rss_mb():.0f} MiB resident, including shared libraries")
+        if self.last_timings:
+            decode, start, end = self.last_timings
+            line("Last dictation · after shortcut release", "row-title")
+            line(f"Recognition finished in {decode} ms\nInsertion started at {start} ms and finished at {end} ms")
+        line("Closing Settings keeps dictation ready. Quit stops Wispo.")
+        line("Some languages use a temporary paste. Clipboard history may retain this text.")
+        popover.set_child(content)
+
     def _build_footer(self):
         gtk = self.gtk
         footer = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
@@ -590,11 +622,19 @@ class SettingsApp:
         self._status_dot.add_css_class("status-dot")
         self._status_dot.add_css_class("status-dot-loading")
         self._status_dot.set_valign(gtk.Align.CENTER)
-        footer.append(self._status_dot)
+        details = gtk.MenuButton(css_classes=["engine-details"], hexpand=True)
+        details.set_tooltip_text("Engine status, memory and last dictation")
+        summary = gtk.Box(spacing=8)
+        summary.append(self._status_dot)
 
         self._status_label.set_hexpand(True)
         self._status_label.set_valign(gtk.Align.CENTER)
-        footer.append(self._status_label)
+        summary.append(self._status_label)
+        details.set_child(summary)
+        popover = gtk.Popover()
+        popover.connect("show", self._engine_details)
+        details.set_popover(popover)
+        footer.append(details)
 
         save_btn = gtk.Button(label="Save")
         save_btn.add_css_class("btn-accent")
@@ -706,7 +746,7 @@ class SettingsApp:
 
         self._engine_state = "ready"
         self._loading_percent = 100
-        self._engine_ready_summary = "Ready"
+        self._engine_info = info
 
         def _update():
             if self._loading_pbar is not None:
@@ -732,10 +772,11 @@ class SettingsApp:
         scroller.set_hexpand(True)
         scroller.set_vexpand(True)
 
-        body = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=16)
+        body = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=14)
         body.add_css_class("page-body")
         body.set_hexpand(True)
 
+        self._general_scroll = scroller
         body.append(self._build_trigger_section())
         body.append(self._hairline())
         body.append(self._build_behavior_section())
@@ -818,7 +859,7 @@ class SettingsApp:
         box = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=6)
         box.set_valign(self.gtk.Align.CENTER)
         box.append(self._make_svg("stop_sq" if recording else "rec_dot"))
-        box.append(self.gtk.Label(label="Stop" if recording else "Record"))
+        box.append(self.gtk.Label(label="Stop" if recording else "Record shortcut"))
         return box
 
     def _render_hotkey_chips(self) -> None:
@@ -912,8 +953,11 @@ class SettingsApp:
         gtk = self.gtk
         sec = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8)
 
-        heading = gtk.Label(label="Language", xalign=0)
-        heading.add_css_class("section-heading")
+        heading = gtk.Box(spacing=8)
+        heading.append(gtk.Label(label="Language", xalign=0, hexpand=True, css_classes=["section-heading"]))
+        manage = gtk.Button(label="Manage packs", css_classes=["btn-pill"])
+        manage.connect("clicked", self._manage_packs)
+        heading.append(manage)
         sec.append(heading)
 
         row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
@@ -944,8 +988,7 @@ class SettingsApp:
         row.append(self._tiny_dropdown)
         sec.append(row)
 
-        self._tiny_info = gtk.Label(xalign=0, wrap=True)
-        self._tiny_info.add_css_class("row-sub")
+        self._tiny_info = gtk.Label(xalign=0, wrap=True, css_classes=["row-sub"])
         sec.append(self._tiny_info)
 
         self._tiny_download_bar = gtk.ProgressBar()
@@ -961,6 +1004,14 @@ class SettingsApp:
         self._tiny_dropdown.connect("notify::selected", self._on_language_changed)
         self._refresh_tiny_pack()
         return sec
+
+    def _manage_packs(self, *_args) -> None:
+        from wispo.pack_dialog import show_packs
+
+        if self._download_cancel_events or (self._engine_state != "ready" and self._loading_percent > 0):
+            self._show_transient_status("Wait for the language pack to finish loading.")
+            return
+        show_packs(self)
 
     def _on_language_changed(self, *_args) -> None:
         self._refresh_tiny_pack()
@@ -983,7 +1034,9 @@ class SettingsApp:
             for candidate in installed_languages(folder):
                 if candidate in self._tiny_checks:
                     continue
-                index = len(self._tiny_checks)
+                index = 0
+                while self._tiny_choices.get_child_at(index % 2, index // 2) is not None:
+                    index += 1
                 check = self.gtk.CheckButton(label=LANGUAGES[candidate][0])
                 check.add_css_class("wispo-check")
                 check.set_active(not enabled or candidate in enabled)
@@ -1091,6 +1144,7 @@ class SettingsApp:
         revealer.set_transition_duration(160)
         revealer.set_reveal_child(False)
         self._perf_revealer = revealer
+        revealer.connect("notify::child-revealed", self._scroll_performance)
 
         perf_box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8)
         perf_box.set_margin_top(2)
@@ -1138,6 +1192,11 @@ class SettingsApp:
     def _thread_summary_text(self) -> str:
         unit = "thread" if self._hardware_threads == 1 else "threads"
         return f"{self._hardware_threads} CPU {unit}"
+
+    def _scroll_performance(self, revealer, *_args) -> None:
+        if revealer.get_child_revealed():
+            adjustment = self._general_scroll.get_vadjustment()
+            self._idle(adjustment.set_value, adjustment.get_upper())
 
     def _toggle_perf_panel(self, *_args) -> None:
         if self._perf_revealer is None:
@@ -1339,6 +1398,20 @@ class SettingsApp:
         meter.set_draw_func(self._draw_vu_meter)
         self._meter_area = meter
         sec.append(meter)
+
+        row = gtk.Box(spacing=10)
+        description = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        description.append(gtk.Label(label="Filter quiet pauses during dictation", xalign=0, css_classes=["row-title"]))
+        description.append(gtk.Label(
+            label="Use the detector below. Turn off if soft words are missed.",
+            xalign=0, wrap=True, css_classes=["row-sub"],
+        ))
+        row.append(description)
+        self._filter_pauses = gtk.Switch(active=self._config.vad.filter_pauses, valign=gtk.Align.CENTER)
+        self._filter_pauses.add_css_class("wispo-switch")
+        self._filter_pauses.connect("notify::active", self._mark_dirty_check)
+        row.append(self._filter_pauses)
+        sec.append(row)
 
         # Controls row: segmented preset pills + threshold readout + live state
         ctrl_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
@@ -1622,6 +1695,10 @@ class SettingsApp:
                 pipewire_target=target.pipewire_target,
                 description=target.description,
             )
+            self._test_detector = EnergyVad(
+                self._config.audio.sample_rate, self._config.audio.frame_ms, self._vad_rms_threshold,
+                self._vad_noise_mult, self._vad_hangover_ms, self._vad_highpass_hz,
+            )
             self._test_capture.start()
             self._is_testing_mic = True
             self._meter_level = 0.0
@@ -1682,7 +1759,12 @@ class SettingsApp:
             self._meter_level = self._meter_level * 0.82 + self._meter_target * 0.18
 
         db = 20.0 * math.log10(max(self._meter_level, 1e-4))
-        is_speech = self._meter_level >= self._vad_rms_threshold
+        self._test_detector.update_settings(
+            self._vad_rms_threshold, self._vad_noise_mult, self._vad_hangover_ms, self._vad_highpass_hz,
+        )
+        for frame in frames:
+            self._test_detector.process(frame)
+        is_speech = self._test_detector.speech
 
         if self._meter_area:
             self._meter_area.queue_draw()
@@ -1814,6 +1896,10 @@ class SettingsApp:
         self._dict_count_lbl.set_valign(gtk.Align.CENTER)
         title_col.append(self._dict_count_lbl)
         hdr.append(title_col)
+        for label in ("Import", "Export"):
+            action = gtk.Button(label=label, css_classes=["btn-pill"])
+            action.connect("clicked", self._dictionary_file, label == "Export")
+            hdr.append(action)
 
         search = gtk.Entry()
         search.set_placeholder_text("Search…")
@@ -1827,6 +1913,53 @@ class SettingsApp:
         self._dict_rules_vbox = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)
         sec.append(self._dict_rules_vbox)
         return sec
+
+    def _dictionary_file(self, _, exporting: bool) -> None:
+        gtk = self.gtk
+        label = "Export" if exporting else "Import"
+        dialog = gtk.FileChooserDialog(
+            title=f"{label} dictionary · JSON", transient_for=self.window, modal=True,
+            destroy_with_parent=True,
+            action=gtk.FileChooserAction.SAVE if exporting else gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_css_class("speed-window")
+        dialog.add_buttons("Cancel", gtk.ResponseType.CANCEL, label, gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(gtk.ResponseType.ACCEPT)
+        file_filter = gtk.FileFilter()
+        file_filter.add_suffix("json")
+        dialog.add_filter(file_filter)
+        if exporting:
+            dialog.set_current_name("wispo-dictionary.json")
+        dialog.connect("response", self._dictionary_response, exporting)
+        dialog.present()
+
+    def _dictionary_response(self, dialog, response, exporting) -> None:
+        from wispo.processing.dictionary_io import export_rules, merge_rules
+
+        selected = dialog.get_file() if response == self.gtk.ResponseType.ACCEPT else None
+        dialog.destroy()
+        if not selected:
+            return
+        path = selected.get_path()
+        if not path or Path(path).suffix.lower() != ".json":
+            self._show_transient_status("Choose a local .json file.", "error")
+            return
+        try:
+            entries = self._dictionary_entries_list
+            if exporting:
+                export_rules(Path(path), entries)
+                self._show_transient_status("Dictionary exported.")
+            else:
+                merged = merge_rules(Path(path), entries)
+                self._dictionary_entries_list = merged
+                self._refresh_dict_rules()
+                self._update_dict_playground()
+                self._refresh_footer_status()
+                self._show_transient_status(f"Added {len(merged) - len(entries)} rules. Existing phrases kept.")
+        except (TypeError, ValueError, RecursionError):
+            self._show_transient_status("Invalid dictionary. Choose a Wispo JSON export.", "error")
+        except OSError:
+            self._show_transient_status("Could not access the dictionary file.", "error")
 
     def _on_dict_search_changed(self, entry) -> None:
         self._dict_search_query = entry.get_text().strip().lower()
@@ -2185,6 +2318,7 @@ class SettingsApp:
             audio=replace(current.audio, device=self._selected_audio_device),
             vad=replace(
                 current.vad,
+                filter_pauses=self._filter_pauses.get_active(),
                 rms_threshold=round(self._vad_rms_threshold, 4),
                 noise_multiplier=round(self._vad_noise_mult, 2),
                 hangover_ms=self._vad_hangover_ms,
@@ -2212,7 +2346,7 @@ class SettingsApp:
             return
         self._on_save_config(new_config)
         if old_asr != new_config.asr or self._engine_state != "ready":
-            self.set_loading_progress(10, f"Reloading {code}", "")
+            self.set_loading_progress(10, "Applying settings", "")
         else:
             self._refresh_footer_status()
             self._show_transient_status("Saved", dot_state="ready", timeout_ms=2200)

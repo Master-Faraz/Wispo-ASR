@@ -29,7 +29,7 @@ class EnergyVad:
         self.noise_multiplier = noise_multiplier
         self.highpass_hz = highpass_hz
         self._hangover_frames = max(1, int(math.ceil(hangover_ms / frame_ms)))
-        self._noise = rms_threshold
+        self._noise = 0.0
         self._speech = False
         self._hangover_left = 0
         self._filter_y = 0.0
@@ -53,6 +53,7 @@ class EnergyVad:
         return self._speech
 
     def reset(self) -> None:
+        self._noise = 0.0
         self._speech = False
         self._hangover_left = 0
         self._filter_ready = False
@@ -61,14 +62,14 @@ class EnergyVad:
         frame = np.asarray(samples, dtype=np.float32).reshape(-1)
         if frame.size == 0:
             return self._speech
-        loud = self._is_speech_frame(frame)
-        if loud:
+        rms = self._rms(self._highpass(frame))
+        floor = max(self.rms_threshold, self._noise * self.noise_multiplier)
+        if rms > floor:
             self._speech = True
             self._hangover_left = self._hangover_frames
             return True
         # Update the noise floor only from frames that are not speech, so a
         # long sentence does not teach the detector that voice is the room tone.
-        rms = self._rms(self._highpass(frame))
         self._noise = (0.95 * self._noise) + (0.05 * rms)
         if not self._speech:
             return False
@@ -79,11 +80,6 @@ class EnergyVad:
             return False
         self._hangover_left -= 1
         return True
-
-    def _is_speech_frame(self, frame: np.ndarray) -> bool:
-        rms = self._rms(self._highpass(frame))
-        floor = max(self.rms_threshold, self._noise * self.noise_multiplier)
-        return rms > floor
 
     def _rms(self, frame: np.ndarray) -> float:
         return float(np.sqrt(np.mean(np.square(frame))))
@@ -98,7 +94,7 @@ class EnergyVad:
         alpha = dt / (rc + dt)
         out = np.empty_like(frame)
         if not self._filter_ready:
-            self._filter_y = float(frame[0])
+            self._filter_y = 0.0
             self._filter_prev = float(frame[0])
             self._filter_ready = True
         y = self._filter_y

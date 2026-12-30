@@ -18,6 +18,12 @@ _RATE = 16000
 _PACK_NAMES = {filename for _, filename in LANGUAGES.values()}
 
 
+def _float_samples(block: np.ndarray) -> np.ndarray:
+    if block.dtype == np.int16:
+        return block.astype(np.float32) * (1.0 / 32768.0)
+    return np.ascontiguousarray(block, dtype=np.float32)
+
+
 def library_path() -> Path:
     return project_root() / "native/build/libtinyasr.so"
 
@@ -146,6 +152,17 @@ class TinyASREngine:
         self._model = model
         self._active_path = path
 
+    def set_threads(self, count: int) -> None:
+        """Apply a thread-only change between utterances without reloading weights."""
+        if self._session or self._pending:
+            raise RuntimeError("Finish dictation before changing CPU threads")
+        count = max(1, min(count, os.cpu_count() or 1))
+        if self._model:
+            self._lib.tinyasr_set_threads(self._model, count)
+        if self._lid:
+            self._lib.tinylid_set_threads(self._lid, count)
+        self.threads = count
+
     def _candidates(self) -> list[str]:
         available = installed_languages(self.model_path.parent)
         if self.candidates:
@@ -165,7 +182,7 @@ class TinyASREngine:
         output = ct.create_string_buffer(32)
         # Check later blocks too if the recording starts with prolonged silence.
         for pos in range(0, samples.size, 30 * _RATE):
-            block = samples[pos:pos + 30 * _RATE]
+            block = _float_samples(samples[pos:pos + 30 * _RATE])
             rc = self._lib.tinylid_detect(
                 self._lid, block.ctypes.data, block.size, codes, output, len(output), None
             )
@@ -221,7 +238,7 @@ class TinyASREngine:
         self.start()
         lib = self._lib
         assert lib is not None
-        samples = np.ascontiguousarray(audio, dtype=np.float32).reshape(-1)
+        samples = np.asarray(audio).reshape(-1)
         started = time.perf_counter()
         err = ct.create_string_buffer(1024)
         language = self._recognition_language(samples)
@@ -240,7 +257,7 @@ class TinyASREngine:
 
         try:
             for i in range(0, samples.size, _RATE):
-                block = samples[i:i + _RATE]
+                block = _float_samples(samples[i:i + _RATE])
                 lib.tinyasr_file_push(file, block.ctypes.data, block.size)
                 drain()
             lib.tinyasr_file_finish(file)

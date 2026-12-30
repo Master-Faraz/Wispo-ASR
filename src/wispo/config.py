@@ -69,6 +69,7 @@ class VadConfig:
     # arrives in the frame that crosses the threshold.
     preroll_ms: int = 300
     highpass_hz: float = 100.0
+    filter_pauses: bool = False
 
 
 @dataclass(frozen=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sys
 import time
 import wave
@@ -16,7 +17,7 @@ from wispo.config import AsrConfig, Config
 
 SAMPLE_WAV = Path(__file__).parent / "assets" / "library.wav"
 RATE = 16000
-REPEATS = 2
+REPEATS = 5
 
 
 @dataclass(frozen=True)
@@ -30,8 +31,22 @@ class Result:
 def thread_counts(cores: int, current: int) -> list[int]:
     """Include the slider position and several bounded points across the CPU."""
     limit = max(1, cores)
-    choices = (1, 2, 4) if limit <= 4 else (2, 4, 8, 12)
+    choices = (1, 2, 4, 8, 12)
     return sorted({max(1, min(limit, n)) for n in (*choices, current)})
+
+
+def trial_order(counts: list[int]) -> list[int]:
+    # Interleave counts to distribute changes in background load and temperature.
+    return [n for _ in range(REPEATS) for n in random.sample(counts, len(counts))]
+
+
+def median_result(samples: list[Result]) -> Result:
+    return Result(
+        samples[0].threads,
+        round(median(s.full_ms for s in samples)),
+        round(median(s.finish_ms for s in samples)),
+        round(median(s.cpu_seconds for s in samples), 2),
+    )
 
 
 def winners(results: list[Result], live: bool) -> tuple[Result, Result]:
@@ -61,35 +76,32 @@ def measure(config: Config, path: Path) -> Result:
 
     engine = create_engine(config)
     frame = max(1, RATE * config.audio.frame_ms // 1000)
-    full, finish, cpu = [], [], []
     try:
         engine.start()
         engine.warmup()
-        for _ in range(REPEATS):
-            started = time.perf_counter()
-            heard = bool(engine.finalize(audio))
-            full.append(time.perf_counter() - started)
-            if not heard:
-                raise BenchmarkError("No speech recognized. Try a WAV in the selected language.")
+        started = time.perf_counter()
+        heard = bool(engine.finalize(audio))
+        full = time.perf_counter() - started
+        if not heard:
+            raise BenchmarkError("No speech recognized. Try a WAV in the selected language.")
 
-            # Pace frames like the microphone. CPU time sums work across native
-            # threads and excludes time asleep between frames.
-            started = time.perf_counter()
-            cpu_start = time.process_time()
-            for offset in range(0, len(audio), frame):
-                end = min(offset + frame, len(audio))
-                remaining = started + end / RATE - time.perf_counter()
-                if remaining > 0:
-                    time.sleep(remaining)
-                engine.transcribe_chunk(audio[offset:end])
-            released = time.perf_counter()
-            heard = bool(engine.finish_stream())
-            finish.append(time.perf_counter() - released)
-            cpu.append(time.process_time() - cpu_start)
-            if not heard:
-                raise BenchmarkError("Streaming found no speech. Try a different recording.")
-        return Result(engine.threads, round(median(full) * 1000),
-                      round(median(finish) * 1000), round(median(cpu), 2))
+        # Pace frames like the microphone. CPU time sums work across native
+        # threads and excludes time asleep between frames.
+        started = time.perf_counter()
+        cpu_start = time.process_time()
+        for offset in range(0, len(audio), frame):
+            end = min(offset + frame, len(audio))
+            remaining = started + end / RATE - time.perf_counter()
+            if remaining > 0:
+                time.sleep(remaining)
+            engine.transcribe_chunk(audio[offset:end])
+        released = time.perf_counter()
+        heard = bool(engine.finish_stream())
+        finish = time.perf_counter() - released
+        cpu = time.process_time() - cpu_start
+        if not heard:
+            raise BenchmarkError("Streaming found no speech. Try a different recording.")
+        return Result(engine.threads, round(full * 1000), round(finish * 1000), round(cpu, 2))
     finally:
         engine.close()
 

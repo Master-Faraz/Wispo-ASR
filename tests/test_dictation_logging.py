@@ -1,5 +1,6 @@
 import logging
 import sys
+import threading
 from unittest.mock import Mock, patch
 
 import pytest
@@ -9,7 +10,7 @@ from wispo.cli import _inject_final
 from wispo.config import Config, DictionaryEntry, StreamingConfig
 from wispo.injection.portal import PortalError
 from wispo.processing.dictionary import DictionaryProcessor
-from wispo.service import _listen
+from wispo.service import _can_insert, _listen
 
 
 @pytest.mark.parametrize("live, preview", [
@@ -21,8 +22,7 @@ def test_service_types_dictionary_result_without_logging_dictation(caplog, capsy
         dictionary=(DictionaryEntry("private phrase", "private replacement"),),
     )
     hud = Mock()
-    stop = Mock()
-    stop.is_set.side_effect = [False, False, True]
+    stop = threading.Event()
     with (
         caplog.at_level(logging.DEBUG),
         patch.dict(sys.modules, {"gi.repository": Mock()}),
@@ -36,6 +36,7 @@ def test_service_types_dictionary_result_without_logging_dictation(caplog, capsy
         app.return_value.stop_recording.return_value = "private phrase"
         hold.return_value.held.is_set.side_effect = [True, False]
         app.return_value.read_once.return_value = Partial("private draft", "", "private draft", 1, 0.1)
+        keyboard.return_value.insert.side_effect = lambda _: stop.set()
         _listen(stop, status=None, hud=hud)
 
     app.return_value.read_once.assert_called_once_with(force_speech=True, transcribe=live)
@@ -60,9 +61,8 @@ def test_injection_error_does_not_echo_dictation(caplog):
 
 def test_suspend_discards_recording_resets_hotkey_and_resumes(caplog):
     sleep = Mock()
-    sleep.is_set.side_effect = [False, True, False, False, False]
-    stop = Mock()
-    stop.is_set.side_effect = [False, False, False, False, False, True]
+    sleep.is_set.side_effect = [False, True, False, False, False, False]
+    stop = threading.Event()
     with (
         patch.dict(sys.modules, {"gi.repository": Mock()}),
         patch("wispo.service.load_config", return_value=Config()),
@@ -74,6 +74,7 @@ def test_suspend_discards_recording_resets_hotkey_and_resumes(caplog):
         app.engine.loaded = True
         app.stop_recording.side_effect = ["discarded phrase", "after resume"]
         hold.return_value.held.is_set.side_effect = [True, True, False]
+        keyboard.return_value.insert.side_effect = lambda _: stop.set()
         _listen(stop, status=None, sleep_event=sleep)
     assert hold.return_value.reset.call_count == 2
     assert app.start_recording.call_count == 2
@@ -83,8 +84,7 @@ def test_suspend_discards_recording_resets_hotkey_and_resumes(caplog):
 
 
 def test_unexpected_injection_exception_does_not_leak_text(caplog, capsys):
-    stop = Mock()
-    stop.is_set.side_effect = [False, False, True]
+    stop = threading.Event()
     with (
         patch.dict(sys.modules, {"gi.repository": Mock()}),
         patch("wispo.service.load_config", return_value=Config()),
@@ -94,7 +94,11 @@ def test_unexpected_injection_exception_does_not_leak_text(caplog, capsys):
     ):
         factory.return_value.stop_recording.return_value = "private text"
         hold.return_value.held.is_set.side_effect = [True, False]
-        keyboard.return_value.insert.side_effect = RuntimeError("private clipboard")
+        def fail_insert(_):
+            stop.set()
+            raise RuntimeError("private clipboard")
+
+        keyboard.return_value.insert.side_effect = fail_insert
         _listen(stop, status=None)
     keyboard.return_value.insert.assert_called_once_with("private text")
     assert "RuntimeError" in caplog.text
@@ -109,8 +113,7 @@ def test_save_during_recording_reloads_only_after_release():
     config = Config()
     pending = Config(asr=AsrConfig(tinyasr_language="es"))
     updates = queue.Queue()
-    stop = Mock()
-    stop.is_set.side_effect = [False, False, False, True]
+    stop = threading.Event()
     with (
         patch.dict(sys.modules, {"gi.repository": Mock()}),
         patch("wispo.service.load_config", return_value=config),
@@ -123,7 +126,47 @@ def test_save_during_recording_reloads_only_after_release():
         hold.return_value.held.is_set.side_effect = [True, False, False]
         app.read_once.side_effect = lambda **kwargs: updates.put(pending)
         app.stop_recording.return_value = "first"
-        app.reload_model.side_effect = lambda *args, **kw: keyboard.return_value.insert.assert_called_once_with("first")
+        def reload_after_insert(*args, **kw):
+            stop.set()
+            keyboard.return_value.insert.assert_called_once_with("first")
+
+        app.reload_model.side_effect = reload_after_insert
         _listen(stop, status=None, reload_queue=updates)
     assert app.reload_model.call_args.args == (pending,)
     assert app.config == pending
+
+
+def test_shutdown_during_finalization_discards_result():
+    stop = threading.Event()
+
+    def finish():
+        stop.set()
+        return "do not type"
+
+    with (
+        patch.dict(sys.modules, {"gi.repository": Mock()}),
+        patch("wispo.service.load_config", return_value=Config()),
+        patch("wispo.application.TranscriptionApp") as factory,
+        patch("wispo.hotkey.linux.HoldChord") as hold,
+        patch("wispo.injection.portal.PortalKeyboard") as keyboard,
+    ):
+        app = factory.return_value
+        app.engine.loaded = True
+        app.stop_recording.side_effect = finish
+        hold.return_value.held.is_set.side_effect = [True, False]
+        _listen(stop, status=None)
+    app.engine.close.assert_called_once()
+    keyboard.return_value.insert.assert_not_called()
+
+
+def test_wait_for_delayed_hud_and_cancel_when_suspended():
+    ready = Mock()
+    ready.wait.side_effect = [False] * 7 + [True]
+    stop = threading.Event()
+    suspended = threading.Event()
+    assert _can_insert(ready, stop, suspended)
+    assert ready.wait.call_count == 8
+    suspended.set()
+    ready.wait.side_effect = [False]
+    assert not _can_insert(ready, stop, suspended)
+    assert not _can_insert(None, stop, suspended)

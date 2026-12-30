@@ -8,7 +8,15 @@ from pathlib import Path
 from gi.repository import Gio, GLib, Gtk, Pango
 
 from wispo.asr.packs import LANGUAGES
-from wispo.thread_benchmark import REPEATS, SAMPLE_WAV, Result, thread_counts, winners
+from wispo.thread_benchmark import (
+    REPEATS,
+    SAMPLE_WAV,
+    Result,
+    median_result,
+    thread_counts,
+    trial_order,
+    winners,
+)
 
 
 def _threads(n):
@@ -28,7 +36,7 @@ class SpeedDialog:
         self.request = {"language": language, "candidates": candidates}
         self.process = None
         self.picker = None
-        self.results = []
+        self.results = {}
         self.wav = SAMPLE_WAV
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -78,7 +86,7 @@ class SpeedDialog:
         self.progress = Gtk.ProgressBar(css_classes=["wispo-progress"])
         box.append(self.progress)
         box.append(Gtk.Label(
-            label="Lower is better. Streaming finalization measures the wait after you release the shortcut.\n"
+            label="Lower is better. Finalization measures recognition only. Click Ready for actual insertion times.\n"
                   "CPU time adds up work across all threads. Save in Settings to apply your choice.",
             xalign=0, css_classes=["speed-note"],
         ))
@@ -137,6 +145,9 @@ class SpeedDialog:
         self.spinner.set_visible(True)
         self.spinner.start()
         self.results.clear()
+        self.samples = {count: [] for count in self.counts}
+        self.order = trial_order(self.counts)
+        self.index = 0
         for count, choice in self.choices.items():
             choice.set_active(False)
             choice.set_sensitive(False)
@@ -150,23 +161,21 @@ class SpeedDialog:
         self._next()
 
     def _next(self):
-        index = len(self.results)
-        self.progress.set_fraction(index / len(self.counts))
-        if index == len(self.counts):
-            fastest, efficient = winners(self.results, self.live)
+        self.progress.set_fraction(self.index / len(self.order))
+        if self.index == len(self.order):
+            fastest, efficient = winners(list(self.results.values()), self.live)
             self.cells[fastest.threads][1 if self.live else 0].add_css_class("speed-best")
             self.cells[efficient.threads][2].add_css_class("speed-best")
             metric = "streaming finish" if self.live else "full transcription"
             self._done(f"Fastest {metric} · {_threads(fastest.threads)}      "
                        f"Lowest CPU time · {_threads(efficient.threads)}")
-            for choice in self.choices.values():
-                choice.set_sensitive(True)
-            self.choices[fastest.threads].set_active(True)
+            if not self.use.get_sensitive():
+                self.choices[fastest.threads].set_active(True)
             return
 
-        count = self.counts[index]
-        self.status.set_text(f"Testing {_threads(count)}…   {index + 1} of {len(self.counts)}"
-                             f"    ·    {REPEATS} runs per setting")
+        count = self.order[self.index]
+        run = 1 + self.index // len(self.counts)
+        self.status.set_text(f"Round {run} of {REPEATS}   ·   Testing {_threads(count)}…   ·   Running medians")
         flags = Gio.SubprocessFlags
         try:
             self.process = Gio.Subprocess.new(
@@ -191,12 +200,19 @@ class SpeedDialog:
                 self._done(data["error"])
                 return
             result = Result(**data)
-            if result.threads != self.counts[len(self.results)]:
+            if result.threads != self.order[self.index]:
                 raise ValueError
         except (GLib.Error, TypeError, ValueError):
             self._done("Speed test failed. Check the selected language pack and try again.")
             return
-        self.results.append(result)
+        self.index += 1
+        samples = self.samples[result.threads]
+        samples.append(result)
+        result = median_result(samples)
+        self.results[result.threads] = result
+        if self.index == len(self.counts):
+            for choice in self.choices.values():
+                choice.set_sensitive(True)
         full, finish, cpu = self.cells[result.threads]
         full.set_text(f"{result.full_ms} ms")
         finish.set_text(f"{result.finish_ms} ms")

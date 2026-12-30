@@ -140,7 +140,8 @@ class AudioCapture:
                 remaining -= int(got)
             if read_failed or self._stop_event.is_set():
                 break
-            frame = (raw.astype(np.float32) / 32768.0).copy()
+            frame = raw.astype(np.float32)
+            frame *= 1.0 / 32768.0
             try:
                 self._queue.put_nowait(frame)
             except queue.Full:

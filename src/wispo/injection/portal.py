@@ -165,9 +165,16 @@ class PortalKeyboard(TextInjector):
         events = key_events(text, ignore_unsupported=True)
         try:
             for code, state in events:
+                # Each portal call already waits for a reply. Include those
+                # round trips in the key interval instead of adding a fixed
+                # delay to every character of a long dictation.
+                if state == 1:
+                    started = time.monotonic()
                 self._notify(code, state)
-                if state == 0:
-                    time.sleep(self.key_gap_s)
+                if state == 0 and code != KEY_LEFTSHIFT:
+                    remaining = self.key_gap_s - (time.monotonic() - started)
+                    if remaining > 0:
+                        time.sleep(remaining)
         finally:
             try:
                 self._notify(KEY_LEFTSHIFT, 0)

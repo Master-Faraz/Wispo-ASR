@@ -11,9 +11,9 @@ from wispo.config import Config
 
 
 def test_counts_include_current_and_respect_cpu_limit():
-    assert bench.thread_counts(14, 4) == [2, 4, 8, 12]
-    assert bench.thread_counts(14, 5) == [2, 4, 5, 8, 12]
-    assert bench.thread_counts(6, 4) == [2, 4, 6]
+    assert bench.thread_counts(14, 4) == [1, 2, 4, 8, 12]
+    assert bench.thread_counts(14, 5) == [1, 2, 4, 5, 8, 12]
+    assert bench.thread_counts(6, 4) == [1, 2, 4, 6]
     assert bench.thread_counts(2, 4) == [1, 2]
     assert bench.thread_counts(1, 4) == [1]
 
@@ -57,9 +57,9 @@ def test_paced_replay_measures_full_finish_and_process_cpu_separately(monkeypatc
     duration = len(bench.read_wav(bench.SAMPLE_WAV)) / bench.RATE
     result = bench.measure(Config(), bench.SAMPLE_WAV)
     assert result == bench.Result(4, 250, 160, round(duration + .4, 2))
-    assert clock.now == pytest.approx(bench.REPEATS * (duration + .25 + .16))
+    assert clock.now == pytest.approx(duration + .25 + .16)
     engine.warmup.assert_called_once()
-    assert engine.finish_stream.call_count == engine.finalize.call_count == bench.REPEATS
+    assert engine.finish_stream.call_count == engine.finalize.call_count == 1
     engine.close.assert_called_once()
 
 
@@ -100,3 +100,14 @@ def test_reject_invalid_or_oversized_recording_before_loading_engine(tmp_path, m
     with pytest.raises(bench.BenchmarkError, match="15 seconds"):
         bench.measure(Config(), clip)
     create.assert_not_called()
+
+
+def test_trials_are_balanced_and_aggregate_per_column():
+    counts = [1, 2, 4, 8]
+    order = bench.trial_order(counts)
+    assert len(order) == len(counts) * 5
+    for i in range(0, len(order), len(counts)):
+        assert sorted(order[i:i + len(counts)]) == counts
+    samples = [bench.Result(2, 200, 112, 1.1), bench.Result(2, 210, 101, 1.3),
+               bench.Result(2, 800, 107, 1.2)]
+    assert bench.median_result(samples) == bench.Result(2, 210, 107, 1.2)

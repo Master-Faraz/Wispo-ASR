@@ -56,14 +56,12 @@ class TranscriptionApp:
         self.preroll = AudioRing(max(1, preroll_samples))
         self._recording = False
         self._in_speech = False
-        self._utterance_frames: list[np.ndarray] = []
+        self._pcm = bytearray()
         self.last_audio_level: float = 0.0
 
     @property
     def _utterance(self) -> np.ndarray:
-        if not self._utterance_frames:
-            return np.zeros(0, dtype=np.float32)
-        return np.concatenate(self._utterance_frames)
+        return np.frombuffer(self._pcm, dtype=np.int16)
 
     def load_model(self, warmup: bool = True) -> None:
         self.engine.start()
@@ -81,6 +79,7 @@ class TranscriptionApp:
                 pass
             finally:
                 self.capture.stop()
+                self.capture.drain()
 
     def reload_model(
         self,
@@ -90,6 +89,12 @@ class TranscriptionApp:
         """Switch between recordings. Restore the old model if the new load fails."""
         if self._recording:
             raise RuntimeError("Finish recording before switching models")
+        if self.engine.loaded and self.engine.language == config.asr.tinyasr_language and (
+            self.engine.language != "auto" or self.engine.candidates == config.asr.tinyasr_candidates
+        ):
+            self.engine.set_threads(config.asr.threads)
+            self.config = config
+            return
         engine = create_engine(config)
         try:
             if on_progress:
@@ -142,25 +147,26 @@ class TranscriptionApp:
         self.load_model(warmup=True)
         self._reset_utterance()
         self.last_audio_level = 0.0
+        self._streaming = self.config.streaming.tinyasr_live
         self.capture.start()
         self._recording = True
 
-    def stop_recording(self) -> str:
+    def stop_recording(self, *, discard: bool = False) -> str:
         """Stop the microphone and return the current phrase. The model stays loaded."""
         try:
             if not self._recording:
                 return ""
+            # Stop the producer first. Frames already captured belong to this
+            # recording, and nothing should keep the microphone open during decode.
+            self.capture.stop()
             leftovers = self.capture.drain()
+            if discard:
+                return ""
             if leftovers:
-                if self._streaming:
-                    self.engine.transcribe_chunk(np.concatenate(leftovers))
-                else:
-                    self._utterance_frames.extend(leftovers)
-                    self._in_speech = True
+                self._held_frames(leftovers, self._streaming)
             final = self._finish_utterance() if self._in_speech else None
             return final.text if final else ""
         finally:
-            self.capture.stop()
             self.engine.stop()
             self._recording = False
             self._reset_utterance()
@@ -172,8 +178,8 @@ class TranscriptionApp:
     ) -> Partial | Final | None:
         """Pull one microphone frame and maybe return a new partial or a final phrase.
 
-        force_speech is for hold-to-talk. The key already means "this audio
-        matters", so the voice detector must not drop the phrase.
+        force_speech keeps one utterance open for the entire shortcut hold.
+        Optional pause filtering never commits the phrase before release.
         transcribe controls whether intermediate chunk inference is executed.
         """
         if not self._recording:
@@ -184,10 +190,9 @@ class TranscriptionApp:
         if combined.size:
             self.last_audio_level = float(np.sqrt(np.mean(combined ** 2)))
         if force_speech:
-            opening = not self._in_speech
-            if opening:
-                self._begin_utterance()
-            return self._on_speech(combined, opening=opening, transcribe=transcribe)
+            if self.config.vad.filter_pauses:
+                return self._held_frames([frame, *extra_frames], transcribe)
+            return self._held_frames([combined], transcribe)
         frames = [frame, *extra_frames] if extra_frames else [frame]
         result: Partial | Final | None = None
         for f in frames:
@@ -207,9 +212,33 @@ class TranscriptionApp:
                 self.preroll.write(f)
         return result
 
+    def _held_frames(self, frames: list[np.ndarray], transcribe: bool) -> Partial | None:
+        self._streaming = transcribe
+        if self.config.vad.filter_pauses:
+            # Keep the leading edge of each word. During long pauses pass silence
+            # for elapsed frames so TinyASR can still detect sentence boundaries.
+            audible = []
+            for frame in frames:
+                if self.vad.process(frame):
+                    if len(self.preroll):
+                        audible.append(self.preroll.snapshot())
+                        self.preroll.clear()
+                    audible.append(frame)
+                else:
+                    overflow = len(self.preroll) + frame.size - self.preroll.capacity
+                    if overflow > 0 and (self._in_speech or audible):
+                        audible.append(np.zeros(overflow, dtype=np.float32))
+                    self.preroll.write(frame)
+            frames = audible
+        if not frames:
+            return None
+        combined = frames[0] if len(frames) == 1 else np.concatenate(frames)
+        self._in_speech = True
+        return self._on_speech(combined, opening=False)
+
     def _begin_utterance(self) -> None:
         self._in_speech = True
-        self._utterance_frames.clear()
+        self._pcm = bytearray()
 
     def _on_speech(
         self,
@@ -226,7 +255,10 @@ class TranscriptionApp:
                 frame = np.concatenate((pre, frame))
             self._streaming = transcribe
         if not self._streaming:
-            self._utterance_frames.append(frame)
+            # ALSA gives us 16-bit PCM. Keep that precision, with a single
+            # contiguous buffer and no full-size concatenation on release.
+            pcm = np.clip(frame * 32768.0, -32768, 32767).astype(np.int16)
+            self._pcm.extend(memoryview(pcm).cast("B"))
             return None
         text = self.engine.transcribe_chunk(frame)
         if not text:
@@ -248,6 +280,6 @@ class TranscriptionApp:
     def _reset_utterance(self) -> None:
         self._streaming = False
         self._in_speech = False
-        self._utterance_frames.clear()
+        self._pcm = bytearray()
         self.vad.reset()
         self.preroll.clear()
