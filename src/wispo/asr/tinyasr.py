@@ -11,20 +11,33 @@ from pathlib import Path
 import numpy as np
 
 from wispo.config import project_root
-from wispo.models import TINYASR_VAD
+from wispo.asr.packs import LANGUAGES, TINYASR_LID, TINYASR_VAD
+from wispo.models import language_file
 
 _RATE = 16000
+_PACK_NAMES = {filename for _, filename in LANGUAGES.values()}
 
 
 def library_path() -> Path:
     return project_root() / "native/build/libtinyasr.so"
 
 
+def installed_languages(folder: Path) -> list[str]:
+    """First writing system for each spoken language, matching TinyLID."""
+    files = {p.name for p in folder.glob("*.tzf") if p.is_file() and p.stat().st_size}
+    candidates = {}
+    for code, (_, filename) in LANGUAGES.items():
+        if filename in files:
+            key = code if code.startswith("ku-") else code.replace("_", "-").split("-")[0]
+            candidates.setdefault(key, code)
+    return list(candidates.values())
+
+
 def _bind(path: Path) -> ct.CDLL:
     lib = ct.CDLL(str(path))
 
     def bind(name, result, *args):
-        fn = getattr(lib, "tinyasr_" + name)
+        fn = getattr(lib, name if name.startswith("tinylid_") else "tinyasr_" + name)
         fn.restype = result
         fn.argtypes = args
 
@@ -44,6 +57,12 @@ def _bind(path: Path) -> ct.CDLL:
     bind("session_push", string, ptr, ptr, size)
     bind("session_finish", string, ptr)
     bind("session_free", None, ptr)
+    bind("tinylid_load", ptr, string, size)
+    bind("tinylid_set_threads", None, ptr, uint)
+    bind("tinylid_set_vad", ct.c_int, ptr, string, size)
+    bind("tinylid_speech", ct.c_int64, ptr, ptr, size, ptr)
+    bind("tinylid_detect", ct.c_int, ptr, ptr, size, string, string, size, ptr)
+    bind("tinylid_free", None, ptr)
     return lib
 
 
@@ -52,8 +71,21 @@ def _words(words: list[dict]) -> str:
 
 
 class TinyASREngine:
-    def __init__(self, model_path: Path, threads: int, lib_path: Path | None = None) -> None:
+    def __init__(
+        self, model_path: Path, threads: int, lib_path: Path | None = None, *,
+        language: str = "en", candidates: tuple[str, ...] = (),
+    ) -> None:
+        self.language = language
+        self.candidates = candidates
+        if language != "auto" and model_path.name in _PACK_NAMES:
+            model_path = model_path.with_name(language_file(language))
         self.model_path = model_path
+        self._active_path: Path | None = None
+        self._lid = None
+        self._pending: list[np.ndarray] = []
+        self._pending_samples = 0
+        self._next_check = 3 * _RATE
+        self.last_language: str | None = None
         self.lib_path = lib_path or library_path()
         self.threads = max(1, min(threads, os.cpu_count() or 1))
         self._lib: ct.CDLL | None = None
@@ -73,17 +105,96 @@ class TinyASREngine:
         vad = self.model_path.with_name(TINYASR_VAD)
         for path in (self.model_path, vad):
             if not path.is_file():
-                raise FileNotFoundError(f"Missing {path}. Download tinyasr.en in Settings.")
+                raise FileNotFoundError(f"Missing {path.name}. Download the TinyASR pack in Settings.")
         if not self.lib_path.is_file():
             raise FileNotFoundError("Missing libtinyasr.so. Run bash scripts/build_tinyasr.sh")
         self._lib = _bind(self.lib_path)
+        try:
+            if self.language == "auto":
+                data = self.model_path.with_name(TINYASR_LID).read_bytes()
+                self._lid = self._lib.tinylid_load(data, len(data))
+                if not self._lid:
+                    raise RuntimeError("Invalid TinyLID model")
+                self._lib.tinylid_set_threads(self._lid, self.threads)
+                vad_data = vad.read_bytes()
+                if self._lib.tinylid_set_vad(self._lid, vad_data, len(vad_data)) != 0:
+                    raise RuntimeError("Could not load Silero VAD for language detection")
+            self._load_pack(self.model_path)
+        except Exception:
+            self.close()
+            raise
+
+    def _load_pack(self, path: Path) -> None:
+        """Keep only the last used recognizer resident between recordings."""
+        if self._active_path == path:
+            return
+        assert self._lib is not None and not self._session
         err = ct.create_string_buffer(1024)
-        self._model = self._lib.tinyasr_load_file(
-            os.fsencode(self.model_path), os.fsencode(vad), err, len(err)
+        model = self._lib.tinyasr_load_file(
+            os.fsencode(path), os.fsencode(path.with_name(TINYASR_VAD)), err, len(err)
         )
-        if not self._model:
+        if not model:
             raise RuntimeError(err.value.decode(errors="replace"))
-        self._lib.tinyasr_set_threads(self._model, self.threads)
+        self._lib.tinyasr_set_threads(model, self.threads)
+        if self._model:
+            self._lib.tinyasr_free(self._model)
+        self._model = model
+        self._active_path = path
+
+    def _recognition_language(self, samples: np.ndarray) -> bytes | None:
+        if self.language != "auto":
+            self.last_language = self.language
+            return self.language.encode()
+        assert self._lib is not None and self._lid
+        self.last_language = None
+        candidates = installed_languages(self.model_path.parent)
+        if self.candidates:
+            candidates = [code for code in candidates if code in self.candidates]
+        if not candidates:
+            raise RuntimeError("Download a TinyASR language pack first")
+        codes = ",".join(candidates).encode()
+        output = ct.create_string_buffer(32)
+        # Check later blocks too if the recording starts with prolonged silence.
+        for pos in range(0, samples.size, 30 * _RATE):
+            block = samples[pos:pos + 30 * _RATE]
+            rc = self._lib.tinylid_detect(
+                self._lid, block.ctypes.data, block.size, codes, output, len(output), None
+            )
+            if rc < 0:
+                raise RuntimeError("TinyLID detection failed")
+            if rc == 1:
+                code = output.value.decode()
+                if code not in candidates:
+                    raise RuntimeError("TinyLID returned an unavailable language")
+                self._load_pack(self.model_path.with_name(language_file(code)))
+                self.last_language = code
+                return output.value
+        return None
+
+    def _buffer_for_detection(self, samples: np.ndarray) -> np.ndarray | None:
+        """Wait for speech, retaining a bounded prefix for one exact replay."""
+        assert self._lib is not None
+        self._pending.append(samples)
+        self._pending_samples += samples.size
+        if self._pending_samples < self._next_check:
+            return None
+        prefix = np.concatenate(self._pending)
+        speech = np.empty_like(prefix)
+        count = self._lib.tinylid_speech(self._lid, prefix.ctypes.data, prefix.size, speech.ctypes.data)
+        if count < 0:
+            raise RuntimeError("TinyLID voice detection failed")
+        if count == 0:
+            # Keep pre-roll for a word that may have just started.
+            self._pending = [prefix[-_RATE:].copy()]
+            self._pending_samples = self._pending[0].size
+            self._next_check = 3 * _RATE
+            return None
+        if count < 2 * _RATE and prefix.size < 6 * _RATE:
+            self._next_check = prefix.size + _RATE
+            return None
+        self._pending.clear()
+        self._pending_samples = 0
+        return prefix
 
     def warmup(self) -> None:
         if not self._warmed:
@@ -92,17 +203,24 @@ class TinyASREngine:
             self._warmed = True
 
     def system_info(self) -> str:
-        return f"TinyASR INT4 • CPU • {self.threads} threads • English"
+        code = self.last_language or self.language
+        label = LANGUAGES[code][0] if code in LANGUAGES else "Auto"
+        return f"TinyASR INT4 • CPU • {self.threads} threads • {label}"
 
     def finalize(self, audio: np.ndarray) -> str:
-        """Run the full-context file pass when the desktop hotkey is released."""
+        """Transcribe a complete recording with the native file API."""
         self.start()
         lib = self._lib
         assert lib is not None
         samples = np.ascontiguousarray(audio, dtype=np.float32).reshape(-1)
         started = time.perf_counter()
         err = ct.create_string_buffer(1024)
-        file = lib.tinyasr_file_new(self._model, b"en", 0, err, len(err))
+        language = self._recognition_language(samples)
+        if not language or not samples.size:
+            self.last_audio_seconds = samples.size / _RATE
+            self.last_infer_seconds = time.perf_counter() - started
+            return ""
+        file = lib.tinyasr_file_new(self._model, language, 0, err, len(err))
         if not file:
             raise RuntimeError(err.value.decode(errors="replace"))
         pieces = []
@@ -132,42 +250,60 @@ class TinyASREngine:
                 self.partial = ""
                 changed = True
             elif event["type"] == "partial":
-                self.partial = _words(event["open"] + event["tail"]).strip()
+                self.partial = _words(event["open"] + event["tail"])
                 changed = True
-        return f"{self.committed} {self.partial}".strip() if changed else ""
+        return (self.committed + self.partial).strip() if changed else ""
 
     def transcribe_chunk(self, audio: np.ndarray) -> str:
-        """Feed only new frames to the CLI's incremental recognizer."""
+        """Push fresh frames once, including pauses for Silero and end-of-turn detection."""
         self.start()
         assert self._lib is not None
-        if not self._session:
-            err = ct.create_string_buffer(1024)
-            self._session = self._lib.tinyasr_session_new(
-                self._model, b"en", None, 0, 0, err, len(err)
-            )
-            if not self._session:
-                raise RuntimeError(err.value.decode(errors="replace"))
-            self.last_audio_seconds = self.last_infer_seconds = 0.0
         samples = np.ascontiguousarray(audio, dtype=np.float32).reshape(-1)
-        started = time.perf_counter()
-        data = self._lib.tinyasr_session_push(self._session, samples.ctypes.data, samples.size)
-        self.last_audio_seconds += samples.size / _RATE
-        self.last_infer_seconds += time.perf_counter() - started
-        return self._events(data)
-
-    def finish_stream(self) -> str:
-        if not self._session:
+        if not samples.size:
             return ""
-        assert self._lib is not None
+        if not self._session and not self._pending:
+            self.last_audio_seconds = self.last_infer_seconds = 0.0
+            self.last_language = None
+        self.last_audio_seconds += samples.size / _RATE
         started = time.perf_counter()
         try:
-            self._events(self._lib.tinyasr_session_finish(self._session))
-            return self.committed
+            if not self._session:
+                if self._lid:
+                    samples = self._buffer_for_detection(samples)
+                    if samples is None:
+                        return ""
+                language = self._recognition_language(samples)
+                if not language:
+                    return ""
+                err = ct.create_string_buffer(1024)
+                # Low CPU mode keeps beam search for the final pass.
+                self._session = self._lib.tinyasr_session_new(
+                    self._model, language, None, 0, 1, err, len(err)
+                )
+                if not self._session:
+                    raise RuntimeError(err.value.decode(errors="replace"))
+            data = self._lib.tinyasr_session_push(self._session, samples.ctypes.data, samples.size)
+            return self._events(data)
         finally:
             self.last_infer_seconds += time.perf_counter() - started
+
+    def finish_stream(self) -> str:
+        try:
+            if not self._session:
+                # A short auto-detected recording may end before the first check.
+                return self.finalize(np.concatenate(self._pending)) if self._pending else ""
+            assert self._lib is not None
+            started = time.perf_counter()
+            self._events(self._lib.tinyasr_session_finish(self._session))
+            self.last_infer_seconds += time.perf_counter() - started
+            return self.committed
+        finally:
             self.stop()
 
     def stop(self) -> None:
+        self._pending.clear()
+        self._pending_samples = 0
+        self._next_check = 3 * _RATE
         if self._session:
             assert self._lib is not None
             self._lib.tinyasr_session_free(self._session)
@@ -180,4 +316,9 @@ class TinyASREngine:
             assert self._lib is not None
             self._lib.tinyasr_free(self._model)
             self._model = None
+            self._active_path = None
+        if self._lid:
+            assert self._lib is not None
+            self._lib.tinylid_free(self._lid)
+            self._lid = None
         self._warmed = False

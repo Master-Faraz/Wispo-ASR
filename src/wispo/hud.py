@@ -38,7 +38,7 @@ except ModuleNotFoundError:
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 
 class FloatingPillHUD:
@@ -53,6 +53,7 @@ class FloatingPillHUD:
     def __init__(self, gtk=None) -> None:
         self.gtk = gtk or Gtk
         self._lock = threading.Lock()
+        self._preview = ""
         self._state = "idle"  # idle, listening, processing, closing
         self._anim_progress = 0.0  # 0.0 to 1.0
         self._target_anim = 0.0
@@ -81,6 +82,14 @@ class FloatingPillHUD:
         # Load transparent CSS provider at USER priority (overrides all theme defaults)
         css_provider = Gtk.CssProvider()
         css_str = """
+        .wispo-preview {
+            background-color: rgba(20, 22, 28, 0.94);
+            color: white;
+            border-radius: 14px;
+            padding: 8px 14px;
+            font-size: 14px;
+            margin: 0 8px;
+        }
         window.floating-pill-window,
         window.floating-pill-window.background,
         window.floating-pill-window decoration,
@@ -140,6 +149,15 @@ class FloatingPillHUD:
         self._box.set_halign(Gtk.Align.CENTER)
         self._box.set_margin_bottom(64)
 
+        # Pango shapes multilingual text. Never interpret dictation as markup.
+        self._preview_label = Gtk.Label()
+        self._preview_label.set_ellipsize(Pango.EllipsizeMode.START)
+        self._preview_label.set_max_width_chars(38)
+        self._preview_label.set_single_line_mode(True)
+        self._preview_label.set_visible(False)
+        self._preview_label.add_css_class("wispo-preview")
+        self._box.append(self._preview_label)
+
         # Drawing Area for the liquid-glass pill
         self._drawing_area = Gtk.DrawingArea()
         self._drawing_area.set_content_width(self.CANVAS_W)
@@ -171,6 +189,7 @@ class FloatingPillHUD:
     def start_listening(self) -> None:
         """Call when the user presses and holds the hotkey."""
         with self._lock:
+            self._preview = ""
             self._state = "listening"
             self._target_anim = 1.0
             self._target_width = 264.0
@@ -191,9 +210,16 @@ class FloatingPillHUD:
         with self._lock:
             self._target_level = boosted
 
+    def set_preview(self, text: str) -> None:
+        """Coalesce updates on the existing GTK timer, keeping only the tail."""
+        with self._lock:
+            if self._state == "listening":
+                self._preview = text[-160:]
+
     def start_processing(self) -> None:
         """Call when hotkey is released and Whisper is transcribing."""
         with self._lock:
+            self._preview = ""
             self._state = "processing"
             self._target_width = 216.0
             self._wave_time = 0.0
@@ -211,6 +237,7 @@ class FloatingPillHUD:
         restores focus to the target application, and completes.
         """
         with self._lock:
+            self._preview = ""
             self._state = "closing"
             self._target_anim = 0.0
 
@@ -268,6 +295,11 @@ class FloatingPillHUD:
             target_w = self._target_width
             target_lvl = self._target_level
             state = self._state
+            preview = self._preview
+
+        if self._preview_label.get_text() != preview:
+            self._preview_label.set_text(preview)
+            self._preview_label.set_visible(bool(preview))
 
         # Animate progress
         if target_anim > self._anim_progress:

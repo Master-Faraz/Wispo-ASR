@@ -21,12 +21,16 @@ from pathlib import Path
 import numpy as np
 
 from wispo.asr.device import select_device
-from wispo.asr.tinyasr import library_path as tinyasr_library_path
+from wispo.asr.packs import LANGUAGES
+from wispo.asr.tinyasr import installed_languages, library_path as tinyasr_library_path
 from wispo.audio.capture import AudioCapture
 from wispo.audio.sources import _node_name, parse_wpctl_sources, resolve_mic
 from wispo.config import DictionaryEntry, config_path, load_config, save_user_settings
 from wispo.hotkey.linux import capture_chord, format_chord
-from wispo.models import CATALOG, DEFAULT_MODEL, TINYASR_MODEL, download_model, installed_models
+from wispo.models import (
+    CATALOG, DEFAULT_MODEL, TINYASR_MODEL, download_model, installed_models,
+    language_download_size, language_installed, model_path,
+)
 from wispo.processing.dictionary import DictionaryProcessor
 
 # Helper to escape any text for Pango markup
@@ -48,12 +52,12 @@ def _format_bytes(bytes_count: int) -> str:
 MODEL_METADATA: dict[str, dict] = {
     TINYASR_MODEL: {
         "title": "TinyASR",
-        "subtitle": "Telegram TinyASR · English dictation on CPU",
-        "desc": "Offline INT4 English recognition with built-in voice detection. Wispo keeps your hardware and language preferences for Whisper.",
+        "subtitle": "Telegram TinyASR · Language packs in Hardware",
+        "desc": "Offline CPU recognition with voice detection. Open Hardware to choose a language, download packs or enable live previews.",
         "disk_size": "39 MiB",
         "size_str": "35 MB",
         "ram_str": "~120 MiB",
-        "lang": "English",
+        "lang": "Multilingual",
         "best_for": "CPU dictation",
         "tag": "CPU",
     },
@@ -2205,6 +2209,9 @@ class SettingsApp:
         top_row.append(head_text)
         vbox.append(top_row)
 
+        self._tiny_card = self._build_tiny_card()
+        vbox.append(self._tiny_card)
+
         # 2. Card: Processor & CPU Threads
         vbox.append(self._build_hw_threads_card())
 
@@ -2382,7 +2389,7 @@ class SettingsApp:
         tiny = self._selected_model_name == TINYASR_MODEL
         active = "cpu" if tiny else self._hardware_device.lower()
         subtitle = (
-            "TinyASR runs English dictation on CPU. Your Whisper preferences are saved."
+            "TinyASR runs on CPU. Your Whisper preferences are saved."
             if tiny else "Choose automatic device selection, Intel SYCL or CPU."
         )
         self._hw_device_subtitle.set_markup(f"<span font_size='8.5pt' alpha='55%'>{subtitle}</span>")
@@ -2395,6 +2402,7 @@ class SettingsApp:
             self._update_radio_icon(self._hw_device_radio_imgs[key], key == active)
         self._hw_gpu_box.set_sensitive(not tiny)
         self._hw_device_help.set_visible(not tiny)
+        self._tiny_card.set_visible(tiny)
         self._hw_latency_card.set_visible(not tiny)
         self._hw_language_card.set_visible(not tiny)
 
@@ -2476,6 +2484,121 @@ class SettingsApp:
                 f"<span font_size='9pt' color='#ffffff'>Active chunk interval: <b>{chunk_ms} ms</b> • Rolling buffer: <b>{length_ms} ms</b></span>"
             )
         self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● Latency profile set to {profile_name} ({chunk_ms}ms). Click Save to apply.</span>")
+
+    def _build_tiny_card(self):
+        gtk = self.gtk
+        card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=10)
+        card.add_css_class("audio-card")
+        title = gtk.Label(xalign=0)
+        title.set_markup("<b>TinyASR dictation</b>")
+        card.append(title)
+
+        def switch_row(label, active):
+            row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=12)
+            row.append(gtk.Label(label=label, xalign=0, hexpand=True))
+            switch = gtk.Switch(active=active)
+            row.append(switch)
+            card.append(row)
+            return switch
+
+        streaming = self._config.streaming
+        self._tiny_live = switch_row("Transcribe while holding the shortcut", streaming.tinyasr_live)
+        self._tiny_preview = switch_row("Show draft text in the floating HUD", streaming.preview)
+        self._tiny_preview.set_sensitive(streaming.tinyasr_live)
+        self._tiny_live.connect("notify::active", lambda toggle, _: self._tiny_preview.set_sensitive(toggle.get_active()))
+        card.append(gtk.Label(
+            label="Turn live transcription off to process the full recording on release and use less CPU.",
+            xalign=0, wrap=True,
+        ))
+
+        row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
+        row.append(gtk.Label(label="Spoken language", xalign=0, hexpand=True))
+        self._tiny_codes = ["auto"] + sorted(LANGUAGES, key=lambda c: LANGUAGES[c][0])
+        labels = ["Auto-detect"] + [LANGUAGES[c][0] for c in self._tiny_codes[1:]]
+        self._tiny_dropdown = gtk.DropDown.new_from_strings(labels)
+        self._tiny_dropdown.add_css_class("glass-dropdown")
+        self._tiny_dropdown.set_enable_search(True)
+        selected = self._config.asr.tinyasr_language
+        self._tiny_dropdown.set_selected(self._tiny_codes.index(selected if selected in self._tiny_codes else "en"))
+        row.append(self._tiny_dropdown)
+        self._tiny_download = gtk.Button(label="Download")
+        self._tiny_download.connect("clicked", self._download_tiny_pack)
+        row.append(self._tiny_download)
+        card.append(row)
+        self._tiny_info = gtk.Label(xalign=0, wrap=True)
+        card.append(self._tiny_info)
+        self._tiny_choices = gtk.Grid(column_spacing=18, row_spacing=4)
+        card.append(self._tiny_choices)
+        self._tiny_checks = {}
+        self._tiny_dropdown.connect("notify::selected", self._refresh_tiny_pack)
+        self._refresh_tiny_pack()
+        return card
+
+    def _tiny_code(self) -> str:
+        return self._tiny_codes[self._tiny_dropdown.get_selected()]
+
+    def _refresh_tiny_pack(self, *_args) -> None:
+        code = self._tiny_code()
+        installed = language_installed(code)
+        self._tiny_download.set_visible(not installed)
+        size = _format_bytes(language_download_size(code))
+        self._tiny_download.set_label(f"Download {size}")
+        auto = code == "auto"
+        self._tiny_choices.set_visible(auto)
+        if auto:
+            enabled = self._config.asr.tinyasr_candidates
+            folder = model_path(TINYASR_MODEL).parent
+            for candidate in installed_languages(folder):
+                if candidate in self._tiny_checks:
+                    continue
+                index = len(self._tiny_checks)
+                check = self.gtk.CheckButton(label=LANGUAGES[candidate][0])
+                check.set_active(not enabled or candidate in enabled)
+                self._tiny_choices.attach(check, index % 2, index // 2, 1, 1)
+                self._tiny_checks[candidate] = check
+            prefix = "" if installed else "Download TinyLID first. "
+            self._tiny_info.set_text(prefix + "Choose which installed languages to detect. Wispo picks one per recording.")
+        else:
+            _, pack = LANGUAGES[code]
+            shared = [label for label, filename in LANGUAGES.values() if filename == pack]
+            state = "Installed" if installed else "Download required"
+            self._tiny_info.set_text(f"{state} · {', '.join(shared)}")
+
+    def _download_tiny_pack(self, button) -> None:
+        key = "tinyasr-pack"
+        if key in self._download_cancel_events:
+            self._download_cancel_events[key].set()
+            button.set_sensitive(False)
+            return
+        code = self._tiny_code()
+        cancel = threading.Event()
+        self._download_cancel_events[key] = cancel
+        self._tiny_dropdown.set_sensitive(False)
+        button.set_label("Cancel")
+        self._tiny_info.set_text("Starting download…")
+
+        def done(message):
+            self._download_cancel_events.pop(key, None)
+            button.set_sensitive(True)
+            self._tiny_dropdown.set_sensitive(True)
+            self._refresh_tiny_pack()
+            self._status_label.set_text(message)
+            return False
+
+        def progress(written, total):
+            self._idle(self._tiny_info.set_text, f"Downloading… {written * 100 // total}%")
+
+        def work():
+            try:
+                download_model(TINYASR_MODEL, language=code, progress=progress, cancel_event=cancel)
+            except InterruptedError:
+                self._idle(done, "Download cancelled.")
+            except Exception as exc:
+                self._idle(done, f"Could not download the pack. {exc}")
+            else:
+                self._idle(done, "Download complete. Click Save to apply.")
+
+        threading.Thread(target=work, name="wispo-language-pack", daemon=True).start()
 
     def _build_hw_language_card(self):
         gtk = self.gtk
@@ -3387,7 +3510,7 @@ class SettingsApp:
 
         info_text = (
             "<b>Telegram TinyASR</b>\n"
-            "• <i>tinyasr.en</i> runs on CPU for English dictation. Switch back to Whisper to use your saved GPU settings.\n\n"
+            "• Select <i>tinyasr.en</i>, then open Hardware for language packs, automatic detection and live previews.\n\n"
             "<b>Distilled Models (Recommended):</b>\n"
             "• <i>distil-medium.en</i> &amp; <i>distil-small.en</i> provide 6-8x faster inference on Intel Arc GPU while retaining 99% accuracy.\n\n"
             "<b>Standard OpenAI Models:</b>\n"
@@ -3554,6 +3677,8 @@ class SettingsApp:
         if name_lbl is not None:
             name_lbl.set_markup(f"<span font_weight='700' font_size='10pt' color='#ffffff' alpha='100%'>{pango_esc(name)}</span>")
 
+        if name == TINYASR_MODEL:
+            self._refresh_tiny_pack()
         self._select_model(name)
         self._status_label.set_markup(f"<span font_size='8.5pt' font_weight='700' color='#34d399'>● Downloaded {pango_esc(name)} successfully! Click Save to apply.</span>")
         return False
@@ -3768,6 +3893,15 @@ class SettingsApp:
         if model not in dict(installed_models()):
             self._status_label.set_markup(f"<span font_size='8.5pt' color='#f87171'>Please download {pango_esc(model)} before saving.</span>")
             return
+        code = self._tiny_code()
+        candidates = tuple(k for k, check in self._tiny_checks.items() if check.get_active())
+        if model == TINYASR_MODEL:
+            if not language_installed(code):
+                self._status_label.set_text("Download the selected language in Hardware before saving.")
+                return
+            if code == "auto" and not candidates:
+                self._status_label.set_text("Choose at least one language for auto-detection in Hardware.")
+                return
         path = config_path(create=True)
         vad_data = {
             "rms_threshold": round(float(self._vad_rms_threshold), 4),
@@ -3786,7 +3920,11 @@ class SettingsApp:
             device=self._hardware_device,
             gpu_device=self._hardware_gpu_device,
             language=self._hardware_language,
+            tinyasr_language=code if model == TINYASR_MODEL else None,
+            tinyasr_candidates=candidates if model == TINYASR_MODEL and code == "auto" else None,
             streaming_settings={
+                "tinyasr_live": self._tiny_live.get_active(),
+                "preview": self._tiny_preview.get_active(),
                 "chunk_ms": self._hardware_chunk_ms,
                 "length_ms": self._hardware_length_ms,
             },

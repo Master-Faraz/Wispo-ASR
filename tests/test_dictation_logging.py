@@ -2,15 +2,29 @@ import logging
 import sys
 from unittest.mock import Mock, patch
 
+import pytest
+
+from wispo.application import Partial
 from wispo.cli import _inject_final
-from wispo.config import Config, DictionaryEntry
+from wispo.config import AsrConfig, Config, DictionaryEntry, StreamingConfig
 from wispo.injection.portal import PortalError
 from wispo.processing.dictionary import DictionaryProcessor
 from wispo.service import _listen
 
 
-def test_service_types_dictionary_result_without_logging_dictation(caplog, capsys):
-    config = Config(dictionary=(DictionaryEntry("private phrase", "private replacement"),))
+@pytest.mark.parametrize("backend, live, preview", [
+    ("whisper_cpp", True, True),
+    ("tinyasr", False, True),
+    ("tinyasr", True, False),
+    ("tinyasr", True, True),
+])
+def test_service_types_dictionary_result_without_logging_dictation(caplog, capsys, backend, live, preview):
+    config = Config(
+        asr=AsrConfig(backend=backend),
+        streaming=StreamingConfig(tinyasr_live=live, preview=preview),
+        dictionary=(DictionaryEntry("private phrase", "private replacement"),),
+    )
+    hud = Mock()
     stop = Mock()
     stop.is_set.side_effect = [False, False, True]
     with (
@@ -25,7 +39,15 @@ def test_service_types_dictionary_result_without_logging_dictation(caplog, capsy
         app.return_value.engine.loaded = True
         app.return_value.stop_recording.return_value = "private phrase"
         hold.return_value.held.is_set.side_effect = [True, False]
-        _listen(stop, status=None)
+        app.return_value.read_once.return_value = Partial("private draft", "", "private draft", 1, 0.1)
+        _listen(stop, status=None, hud=hud)
+
+    streaming = backend == "tinyasr" and live
+    app.return_value.read_once.assert_called_once_with(force_speech=True, transcribe=streaming)
+    if streaming and preview:
+        hud.set_preview.assert_called_once_with("private draft")
+    else:
+        hud.set_preview.assert_not_called()
 
     keyboard.return_value.insert.assert_called_once_with("private replacement")
     assert "text injected successfully" in caplog.text

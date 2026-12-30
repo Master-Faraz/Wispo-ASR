@@ -114,7 +114,7 @@ sudo /opt/wispo/uninstall.sh
 - **Local logs and optional network requests** — The desktop service logs operational events to `~/.local/state/wispo/service.log` and omits dictated text. The `wispo transcribe` and `wispo benchmark` commands display transcripts in the terminal. Model downloads contact Hugging Face. Update checks contact GitHub Releases. Neither sends microphone audio or transcripts.
 - Reads a configurable hold-to-talk chord from Linux input devices (the Copilot key by default).
 - Captures 16 kHz mono audio through ALSA, including PipeWire's ALSA plugin. CLI previews use overlapping windows for Whisper and a continuous stream for TinyASR.
-- On key release, the desktop service transcribes the recording, applies the configured replacement dictionary, and injects the final text into the focused application via the XDG RemoteDesktop portal.
+- On key release, the desktop service finishes transcription, applies the configured replacement dictionary, and injects the final text into the focused application via the XDG RemoteDesktop portal.
 - Provides a GTK4 settings window, a click-through recording HUD, a desktop launcher entry, and a D-Bus status item.
 
 The desktop portal may prompt for keyboard permission before Wispo can inject keystrokes. It can prompt again after permission is revoked or a portal session cannot be restored.
@@ -259,7 +259,7 @@ Model files are stored in `models/` and are ignored by Git. Installed packages s
 
 | Model                 | Size    | Recommended use                  |
 | --------------------- | ------- | -------------------------------- |
-| `tinyasr.en`          | 35 MB   | Telegram TinyASR, English on CPU |
+| `tinyasr.en`          | 35 MB   | Telegram TinyASR, base pack on CPU |
 | `tiny.en`             | 75 MB   | Small English model              |
 | `base.en`             | 142 MB  | Compact English model            |
 | `small.en`            | 466 MB  | Checked-in configuration default |
@@ -277,6 +277,12 @@ The settings window lists these models and can download them. `small.en` is the 
 
 In **Settings → Model**, download and select **tinyasr.en**, then click **Save**. Wispo uses CPU and disables the GPU controls. Switching to Whisper or Distil Whisper restores your saved compute device, GPU index and language. A switch waits for the current recording to finish.
 
+Under **Settings → Hardware → TinyASR dictation** you can adjust three options.
+
+- **Transcribe while holding the shortcut** is on by default. TinyASR processes audio as you speak and finishes on release. This can shorten the wait after release and uses more CPU while recording. Turn it off for the previous full-recording mode.
+- **Show draft text in the floating HUD** is off by default. Drafts appear only while recording. Wispo inserts the final text once and keeps drafts and final text out of desktop service logs.
+- **Spoken language** defaults to English. Choose a language and download its pack if needed. For automatic detection, download your languages first, choose **Auto-detect**, download TinyLID and check the languages you use. Wispo picks one language per recording. Short or similar-sounding phrases can be misidentified. Click **Save** to apply changes.
+
 Source checkouts need [Git and a Rust 2024 compiler](https://github.com/dkaraush/tinyasr) to build the native library once. The release packages include the library. To build and download from a checkout, run
 
 ```bash
@@ -284,13 +290,28 @@ bash scripts/build_tinyasr.sh
 bash scripts/download_model.sh tinyasr.en
 ```
 
-Wispo verifies and unpacks the [Telegram model and Silero voice detector](https://huggingface.co/TelegramMessenger/TinyASR) into `models/tinyasr/`. This integration uses English and INT4. For a manual configuration, change these fields under `asr` and leave the other preferences in place.
+Wispo verifies and unpacks the [Telegram model and Silero voice detector](https://huggingface.co/TelegramMessenger/TinyASR) into `models/tinyasr/`. The catalog keeps the original `tinyasr.en` ID across languages. With the base pack installed, you can try Hindi and automatic detection from a checkout.
+
+```bash
+bash scripts/download_model.sh tinyasr.en hi
+bash scripts/download_model.sh tinyasr.en auto
+uv run wispo benchmark --tinyasr-language hi --wav hindi.wav
+uv run wispo benchmark --tinyasr-language hi --stream --wav hindi.wav
+```
+
+Use a 16 kHz mono PCM WAV file. The benchmark prints the transcript. Streaming replays frames as fast as possible. **Stream finish** measures only the time to finalize after the last frame, excluding desktop capture and typing. Use `--tinyasr-language auto` to test detection without changing saved settings.
+
+For a manual configuration, these fields enable English streaming.
 
 ```yaml
 asr:
   backend: tinyasr
   model: tinyasr.en
   model_path: models/tinyasr/en-ru-uk.tzf
+  tinyasr_language: en
+streaming:
+  tinyasr_live: true
+  preview: false
 ```
 
 ---
@@ -476,11 +497,11 @@ See [the configuration reference](docs/configuration.md) for all options and tun
 
 ## Known Limitations
 
-- **US QWERTY keymap only.** Text injection translates characters to US keyboard-layout evdev codes. If a transcript contains an unsupported character, injection aborts and Wispo logs an error; it does not silently omit that character.
+- **Keyboard compatibility.** Wispo assumes a US layout and uses Ctrl+Shift+U for Unicode characters such as Hindi letters. This requires support in the focused application or input method. Other apps may interpret the shortcut differently or type hex digits. The clipboard stays untouched.
 - **Intel Arc GPU only for GPU acceleration.** NPU, NVIDIA CUDA, and Vulkan backends are not implemented.
 - **Linux only.** macOS and Windows are not supported by the current implementation.
 - **GNOME tray icon requires an extension.** The status icon uses the `org.kde.StatusNotifierItem` protocol, which requires the [AppIndicator Support](https://extensions.gnome.org/extension/615/appindicator-support/) GNOME Shell extension to be visible in the top bar. Without it, the service still runs — you just won't see the tray icon.
-- **Full-utterance transcription is capped at 30 seconds.** Longer recordings use accumulated rolling windows.
+- **Whisper preview windows** use a 30-second final-pass threshold. TinyASR streams longer recordings through its native session.
 - **No `/dev/uinput` fallback.** Text injection requires the XDG RemoteDesktop portal. It fails if the portal is unavailable or permission is denied.
 
 ---
@@ -492,9 +513,9 @@ The core data flow:
 ```text
 Linux input events ──> hold-to-talk state
                                  │
-ALSA / PipeWire microphone ─> float32 frames ─> VAD + preroll ─> rolling windows
+ALSA / PipeWire microphone ─> float32 frames ─> speech detection ─> ASR engine
                                                                       │
-                                                              whisper.cpp bridge
+                                                              Whisper / TinyASR
                                                               (SYCL or CPU)
                                                                       │
                                      final utterance ─> dictionary replacement ─> portal keycodes
@@ -502,7 +523,7 @@ ALSA / PipeWire microphone ─> float32 frames ─> VAD + preroll ─> rolling w
                                                                                 focused application
 ```
 
-The model remains loaded between utterances. Intermediate windows support terminal partials. When recording ends, Wispo re-transcribes the full utterance (up to 30 seconds) for the final result.
+The model remains loaded between utterances. Whisper uses overlapping windows for terminal previews. The desktop service buffers Whisper audio until release. TinyASR supports continuous recognition in both interfaces.
 
 See [Architecture](docs/architecture.md) for module ownership, threading, and concurrency details.
 

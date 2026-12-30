@@ -42,3 +42,13 @@ def test_unknown_character_is_rejected():
         assert exc.char == "é"
     else:
         raise AssertionError("expected UnsupportedCharacter")
+
+
+def test_unicode_entry_releases_modifiers_and_commits_with_space():
+    from wispo.injection.keymap import KEY_LEFTCTRL
+
+    u = key_events("u")
+    prefix = [(KEY_LEFTCTRL, 1), (KEY_LEFTSHIFT, 1), *u, (KEY_LEFTSHIFT, 0), (KEY_LEFTCTRL, 0)]
+    assert key_events("Aह🙂b", unicode_input=True) == [
+        *key_events("A"), *prefix, *key_events("939 "), *prefix, *key_events("1f642 "), *key_events("b"),
+    ]

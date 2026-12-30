@@ -10,17 +10,11 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from wispo.asr.packs import LANGUAGES, PACK_FILES as _TINYASR_FILES, TINYASR_LID, TINYASR_VAD
+
 TINYASR_MODEL = "tinyasr.en"
 _TINYASR_URL = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models"
-_TINYASR_PACK = "en-ru-uk.tzf"
-TINYASR_VAD = "silero_vad.onnx"
-# Sizes and SHA256 digests of the compressed upstream files.
-_TINYASR_FILES = {
-    _TINYASR_PACK: (33400935, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"),
-    TINYASR_VAD: (1936861, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"),
-}
-
-
+_TINYASR_PACK = LANGUAGES["en"][1]
 _WHISPER_CPP = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
 
 
@@ -37,8 +31,12 @@ class ModelSpec:
 
     @property
     def relative_path(self) -> Path:
+        return self.path_for_language("en")
+
+    def path_for_language(self, code: str) -> Path:
         if self.backend == "tinyasr":
-            return Path("models/tinyasr") / _TINYASR_PACK
+            # Auto starts with the base pack and loads others on demand.
+            return Path("models/tinyasr") / (_TINYASR_PACK if code == "auto" else language_file(code))
         return Path("models") / f"ggml-{self.name}.bin"
 
 
@@ -99,10 +97,26 @@ def model_path(name: str, root: Path | None = None) -> Path:
 
 
 def _assets(spec: ModelSpec, path: Path) -> list[tuple[Path, str]]:
-    files = [(path, spec.url)]
     if spec.backend == "tinyasr":
-        files.append((path.with_name(TINYASR_VAD), f"{_TINYASR_URL}/{TINYASR_VAD}.gz"))
-    return files
+        return [(p, f"{_TINYASR_URL}/{p.name}.gz") for p in (path, path.with_name(TINYASR_VAD))]
+    return [(path, spec.url)]
+
+
+def language_file(code: str) -> str:
+    if code == "auto":
+        return TINYASR_LID
+    if code not in LANGUAGES:
+        raise ValueError(f"Unknown TinyASR language: {code}")
+    return LANGUAGES[code][1]
+
+
+def language_installed(code: str, root: Path | None = None) -> bool:
+    path = model_path(TINYASR_MODEL, root)
+    return _present(path.with_name(language_file(code))) and _present(path.with_name(TINYASR_VAD))
+
+
+def language_download_size(code: str) -> int:
+    return _TINYASR_FILES[language_file(code)][0]
 
 
 def _present(path: Path) -> bool:
@@ -123,10 +137,16 @@ def download_model(
     root: Path | None = None,
     progress=None,
     cancel_event: threading.Event | None = None,
+    *,
+    language: str | None = None,
 ) -> Path:
     """Publish complete files atomically. TinyASR expects uncompressed weights and VAD."""
     spec = model_spec(name)
     dest = model_path(name, root)
+    if language is not None:
+        if name != TINYASR_MODEL:
+            raise ValueError("Language packs are available for TinyASR only")
+        dest = dest.with_name(language_file(language))
     dest.parent.mkdir(parents=True, exist_ok=True)
     missing = [(path, url) for path, url in _assets(spec, dest) if not _present(path)]
     total = sum(_TINYASR_FILES[p.name][0] for p, _ in missing) if spec.backend == "tinyasr" else 0

@@ -14,7 +14,12 @@ def test_hud_initializes_and_transitions_states():
     assert hud._state == "listening"
     assert hud._target_anim == 1.0
 
+    hud.set_preview("a" * 200 + " नमस्ते")
+    assert len(hud._preview) == 160
+    assert hud._preview.endswith(" नमस्ते")
     hud.start_processing()
+    hud.set_preview("late draft")
+    assert hud._preview == ""
     assert hud._state == "processing"
 
     hud.finish(wait_hide=False)

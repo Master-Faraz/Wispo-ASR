@@ -61,21 +61,25 @@ The app requests S16_LE from ALSA and converts frames to floating point internal
 | --- | --- | --- |
 | `backend` | Backend label. | Choose `whisper_cpp` for Whisper and Distil Whisper, or `tinyasr` for Telegram TinyASR. |
 | `model` | User-facing model name. | Used by the settings UI and when it updates `model_path`. It should match a downloaded model. |
-| `model_path` | Model file path, relative to the project root or absolute. | Use a GGML `.bin` for Whisper. For `tinyasr.en`, use `models/tinyasr/en-ru-uk.tzf` with `silero_vad.onnx` in the same directory. Under the packaged launcher, relative paths resolve beneath `~/.local/share/wispo/`. |
+| `model_path` | Model file path, relative to the project root or absolute. | Use a GGML `.bin` for Whisper. TinyASR defaults to `models/tinyasr/en-ru-uk.tzf`. Settings selects the matching pack for each language. Keep Silero and TinyLID in the same directory. Under the packaged launcher, relative paths resolve beneath `~/.local/share/wispo/`. |
 | `device` | Saved Whisper device. | TinyASR always uses CPU. For Whisper, `auto` picks SYCL when `sycl-ls` reports a Level Zero GPU, otherwise CPU (result is cached in `~/.local/state/wispo/device_cache.json` for 7 days to eliminate startup latency). `sycl` requires that GPU; `cpu` forces CPU selection, bypassing GPU memory bus contention entirely. |
 | `quantization` | Display label for the selected model. | TinyASR always reports INT4. Whisper displays the saved value. The model file itself determines its quantization. |
 | `threads` | CPU inference worker count. | Passed to the native bridge. Start with the default and benchmark before raising it. |
-| `language` | Whisper language code. | Whisper uses this value. TinyASR currently recognizes English and keeps the Whisper setting unchanged. |
+| `language` | Whisper language code. | TinyASR keeps this preference unchanged. |
+| `tinyasr_language` | TinyASR language or `auto`. | Defaults to `en`. See [pack codes](../src/wispo/asr/packs.py). Automatic detection needs `tinylid.bin` and selects one language per recording. |
+| `tinyasr_candidates` | Automatic detection shortlist. | Omit or use `[]` for all installed languages. For English and Hindi use `[en, hi]` after installing both packs. Settings lists one default writing system per spoken language. |
 | `gpu_device` | SYCL GPU index. | Passed when SYCL is used. Keep `0` unless `sycl-ls` shows multiple usable devices. |
 
 The settings UI recognizes the model catalogue in `src/wispo/models.py`. The download script can request other upstream `ggml-<name>.bin` paths, but a file downloaded outside the UI may not appear as a selectable catalogue entry.
 
 ## `streaming`
 
-These settings control Whisper previews. TinyASR uses its own streaming session.
+TinyASR uses its native streaming session. The window durations apply to Whisper.
 
 | Key | Meaning | Current behavior |
 | --- | --- | --- |
+| `tinyasr_live` | Desktop TinyASR streaming. | Defaults to `true`. Set to `false` to process the full recording on release. |
+| `preview` | Show the current draft in the floating HUD. | Defaults to `false`. Applies only to TinyASR desktop streaming. Drafts clear on release. |
 | `chunk_ms` | Amount of new speech audio needed before an intermediate Whisper call. | Smaller values can produce partial text sooner but invoke inference more often. Must be positive. |
 | `length_ms` | Maximum rolling-window length provided to an intermediate call. | Must be at least `chunk_ms`; the application uses the larger of the two values. |
 | `overlap_ms` | Intended overlap description. | Stored and validated but not currently consumed by `SlidingChunker`. Overlap is presently an emergent result of retaining the most recent `length_ms` as each `chunk_ms` arrives. |

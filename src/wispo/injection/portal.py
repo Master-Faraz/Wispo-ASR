@@ -21,7 +21,7 @@ from jeepney.bus_messages import MatchRule, message_bus
 from jeepney.io.blocking import open_dbus_connection
 
 from wispo.injection.base import TextInjector
-from wispo.injection.keymap import KEY_LEFTSHIFT, key_events
+from wispo.injection.keymap import KEY_LEFTCTRL, KEY_LEFTSHIFT, key_events
 
 _BUS = "org.freedesktop.portal.Desktop"
 _PATH = "/org/freedesktop/portal/desktop"
@@ -144,17 +144,23 @@ class PortalKeyboard(TextInjector):
             self._do_insert(text)
 
     def _do_insert(self, text: str) -> None:
-        events = key_events(text, ignore_unsupported=True)
+        events = key_events(text, ignore_unsupported=True, unicode_input=True)
+        ctrl_down = False
         try:
             for code, state in events:
+                if code == KEY_LEFTCTRL and state:
+                    ctrl_down = True
                 self._notify(code, state)
+                if code == KEY_LEFTCTRL and not state:
+                    ctrl_down = False
                 if state == 0:
                     time.sleep(self.key_gap_s)
         finally:
-            try:
-                self._notify(KEY_LEFTSHIFT, 0)
-            except PortalError:
-                pass
+            for key in (KEY_LEFTSHIFT, KEY_LEFTCTRL) if ctrl_down else (KEY_LEFTSHIFT,):
+                try:
+                    self._notify(key, 0)
+                except PortalError:
+                    pass
 
     def close(self) -> None:
         session, self._session = self._session, None

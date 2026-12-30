@@ -8,6 +8,7 @@ not involved.
 
 from __future__ import annotations
 
+KEY_LEFTCTRL = 29
 KEY_LEFTSHIFT = 42
 KEY_ENTER = 28
 KEY_SPACE = 57
@@ -99,7 +100,20 @@ _CHAR_REPLACEMENTS = {
 }
 
 
-def key_events(text: str, ignore_unsupported: bool = False) -> list[tuple[int, int]]:
+def _unicode_events(char: str) -> list[tuple[int, int]]:
+    """GNOME/IBus Unicode entry. Space commits the hex code without pressing Enter."""
+    u = _US["u"][0]
+    events = [
+        (KEY_LEFTCTRL, 1), (KEY_LEFTSHIFT, 1), (u, 1), (u, 0),
+        (KEY_LEFTSHIFT, 0), (KEY_LEFTCTRL, 0),
+    ]
+    for digit in format(ord(char), "x") + " ":
+        code = KEY_SPACE if digit == " " else _US[digit][0]
+        events.extend(((code, 1), (code, 0)))
+    return events
+
+
+def key_events(text: str, ignore_unsupported: bool = False, *, unicode_input: bool = False) -> list[tuple[int, int]]:
     """Press and release events as (evdev code, 1 press or 0 release)."""
     normalized = "".join(_CHAR_REPLACEMENTS.get(c, c) for c in text)
     events: list[tuple[int, int]] = []
@@ -112,6 +126,12 @@ def key_events(text: str, ignore_unsupported: bool = False) -> list[tuple[int, i
         else:
             found = _US.get(char)
             if found is None:
+                if unicode_input and ord(char) >= 0xA0 and not 0xD800 <= ord(char) <= 0xDFFF:
+                    if shift_down:
+                        events.append((KEY_LEFTSHIFT, 0))
+                        shift_down = False
+                    events.extend(_unicode_events(char))
+                    continue
                 if ignore_unsupported:
                     continue
                 raise UnsupportedCharacter(char)

@@ -163,3 +163,63 @@ def test_hardware_controls_follow_selection_and_remember_gpu():
     settings._hw_device_rows["sycl"].set_sensitive.assert_called_with(True)
     settings._hw_device_rows["sycl"].add_css_class.assert_called_with("mic-device-selected")
     settings._hw_gpu_box.set_sensitive.assert_called_with(True)
+
+
+def test_language_settings_roundtrip_independent_of_whisper(tmp_path):
+    path = tmp_path / "wispo.yaml"
+    path.write_text("asr:\n  language: fr\n  device: sycl\n")
+    save_user_settings(path, TINYASR_MODEL, [], tinyasr_language="hi",
+                       streaming_settings={"tinyasr_live": False, "preview": True})
+    cfg = load_config(path)
+    assert cfg.asr.model_path == "models/tinyasr/hi-mr-ur.tzf"
+    assert not cfg.streaming.tinyasr_live and cfg.streaming.preview
+    save_user_settings(path, "distil-small.en", [])
+    cfg = load_config(path)
+    assert cfg.asr.language == "fr" and cfg.asr.device == "sycl"
+    assert cfg.asr.tinyasr_language == "hi"
+    save_user_settings(path, TINYASR_MODEL, [], tinyasr_language="auto", tinyasr_candidates=("en", "hi"))
+    engine, device = create_engine(load_config(path))
+    assert engine.model_path.name == "en-ru-uk.tzf"
+    assert engine.language == "auto" and engine.candidates == ("en", "hi")
+    assert device.backend == "cpu"
+
+
+def test_shared_language_download_and_detection_candidates(tmp_path, monkeypatch):
+    from wispo.asr.tinyasr import installed_languages
+
+    pack = model_path(TINYASR_MODEL, tmp_path).with_name("hi-mr-ur.tzf")
+    pack.parent.mkdir(parents=True)
+    pack.with_name(TINYASR_VAD).write_bytes(b"vad")
+    data = gzip.compress(b"pack")
+    monkeypatch.setitem(models._TINYASR_FILES, pack.name, (len(data), hashlib.sha256(data).hexdigest()))
+    with patch("urllib.request.urlopen", return_value=io.BytesIO(data)) as get:
+        assert download_model(TINYASR_MODEL, tmp_path, language="hi") == pack
+        assert download_model(TINYASR_MODEL, tmp_path, language="ur") == pack
+    get.assert_called_once()
+    assert models.language_installed("hi-Deva", tmp_path)
+    assert not models.language_installed("auto", tmp_path)
+    assert set(installed_languages(pack.parent)) == {"hi", "mr", "ur"}
+
+
+def test_auto_detection_short_recordings_and_leading_silence():
+    wav = project_root() / "third_party/whisper.cpp/samples/jfk.wav"
+    if not (library_path().is_file() and models.language_installed("en")
+            and models.language_installed("auto") and wav.is_file()):
+        pytest.skip("Requires TinyASR, TinyLID, English and the sample WAV")
+    engine = TinyASREngine(model_path(TINYASR_MODEL), 4, language="auto", candidates=("en", "es"))
+    audio = read_wav(wav)
+    silence = np.zeros(16000, dtype=np.float32)
+    try:
+        engine.transcribe_chunk(silence)
+        assert engine.finish_stream() == ""
+        engine.transcribe_chunk(audio[:40000])
+        assert engine.finish_stream()
+        assert engine.last_language == "en"
+        for _ in range(10):
+            assert not engine.transcribe_chunk(silence)
+        for i in range(0, audio.size, 480):
+            engine.transcribe_chunk(audio[i:i + 480])
+        assert engine.finish_stream().lower().count("americans") == 1
+        assert engine.last_language == "en"
+    finally:
+        engine.close()

@@ -6,7 +6,7 @@ def test_repo_config_matches_selected_model():
     config = load_config(project_root() / "wispo.yaml")
     spec = model_spec(config.asr.model)
     assert config.asr.backend == spec.backend
-    assert config.asr.model_path == str(spec.relative_path)
+    assert config.asr.model_path == str(spec.path_for_language(config.asr.tinyasr_language))
     assert config.audio.sample_rate == 16000
     assert config.audio.channels == 1
     assert config.streaming.chunk_ms == 1000

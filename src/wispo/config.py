@@ -74,6 +74,8 @@ class AsrConfig:
     threads: int = 4
     language: str = "en"
     gpu_device: int = 0
+    tinyasr_language: str = "en"
+    tinyasr_candidates: tuple[str, ...] = ()
 
     @property
     def effective_device(self) -> str:
@@ -95,6 +97,8 @@ class StreamingConfig:
     # How much audio one whisper call sees. Longer than chunk_ms, so each
     # call re-hears the recent overlap instead of a clipped fragment.
     length_ms: int = 5000
+    tinyasr_live: bool = True
+    preview: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,11 @@ def _section(data: dict, name: str, cls):
     unknown = set(raw) - known
     if unknown:
         raise ValueError(f"unknown {name} settings: {', '.join(sorted(unknown))}")
+    if cls is AsrConfig and "tinyasr_candidates" in raw:
+        candidates = raw["tinyasr_candidates"]
+        if not isinstance(candidates, list) or not all(isinstance(c, str) for c in candidates):
+            raise ValueError("tinyasr_candidates must be a list of language codes")
+        raw = {**raw, "tinyasr_candidates": tuple(candidates)}
     return cls(**raw)
 
 
@@ -195,12 +204,13 @@ def save_user_settings(
     gpu_device: int | None = None,
     language: str | None = None,
     streaming_settings: dict | None = None,
+    tinyasr_language: str | None = None,
+    tinyasr_candidates: tuple[str, ...] | None = None,
 ) -> None:
     """Update the model, dictionary, hotkey, audio, and hardware settings in the YAML file.
 
-    Other sections stay as they are. Comments in the file are not kept,
-    because PyYAML rewrites the mapping. The running transcription process
-    reads this file only at startup.
+    PyYAML rewrites the mapping without comments. The desktop service
+    applies queued settings between recordings.
     """
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
@@ -211,7 +221,11 @@ def save_user_settings(
     spec = model_spec(model)
     asr["backend"] = spec.backend
     asr["model"] = model
-    asr["model_path"] = str(spec.relative_path)
+    if tinyasr_language is not None:
+        asr["tinyasr_language"] = tinyasr_language
+    if tinyasr_candidates is not None:
+        asr["tinyasr_candidates"] = list(tinyasr_candidates)
+    asr["model_path"] = str(spec.path_for_language(asr.get("tinyasr_language", "en")))
     if threads is not None:
         asr["threads"] = int(threads)
     if device is not None:

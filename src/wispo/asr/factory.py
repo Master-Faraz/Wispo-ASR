@@ -12,7 +12,10 @@ def create_engine(config: Config, device: DeviceInfo | None = None) -> tuple[ASR
     path = config.resolve(asr.model_path)
     if asr.backend == "tinyasr":
         # Never inherit a GPU device from the previously active Whisper model.
-        return TinyASREngine(path, asr.threads), select_device(asr.effective_device)
+        tiny = TinyASREngine(
+            path, asr.threads, language=asr.tinyasr_language, candidates=asr.tinyasr_candidates
+        )
+        return tiny, select_device(asr.effective_device)
     if asr.backend != "whisper_cpp":
         raise ValueError(f"Unsupported ASR backend: {asr.backend}")
     device = device or select_device(asr.device)

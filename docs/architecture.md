@@ -53,7 +53,9 @@ The default configuration currently uses `copilot`. Supported names and key-code
 
 ### Segmentation and streaming transcripts
 
-The desktop service uses `force_speech=True` and `transcribe=False`. It buffers microphone frames, updates the HUD and sends the complete recording to the active engine on release. TinyASR processes it in blocks through its full-context file API with Silero voice detection.
+The desktop service uses `force_speech=True` so the entire key hold reaches the active engine. Whisper, Distil Whisper and TinyASR with `tinyasr_live: false` buffer microphone frames and transcribe on release. By default, TinyASR opens a native streaming session with Silero voice detection. The optional HUD shows the latest draft until release. Only the final text goes to the dictionary and portal.
+
+In automatic mode TinyLID uses speech from the start of each recording to choose among installed, enabled languages. During silence the listener retains a second of audio for the onset of speech. Once a language is selected, the recognizer gets the buffered audio followed by fresh frames. Short recordings that end before detection use the file API. Changing languages loads a new pack only if the active pack differs.
 
 For live previews, `wispo transcribe` uses the selected engine's streaming strategy.
 
@@ -71,7 +73,7 @@ For live previews, `wispo transcribe` uses the selected engine's streaming strat
 
 `wispo.asr.factory.create_engine` returns an engine and its effective device together. TinyASR always uses CPU, even when the saved Whisper preference requires SYCL. The service closes the current engine before loading the replacement and attempts to restore the previous model on failure.
 
-`TinyASREngine` uses the v10 C API built by `scripts/build_tinyasr.sh`. The downloader checks the compressed English language pack and Silero VAD against pinned SHA256 hashes and unpacks both before marking the model installed.
+`TinyASREngine` uses the v10 C API built by `scripts/build_tinyasr.sh`. The downloader checks compressed recognition packs, Silero VAD and optional TinyLID against pinned SHA256 hashes before unpacking them. Languages that share a pack reuse the same file.
 
 `WhisperCppEngine` is a Python `ctypes` wrapper around `native/wispo_asr.cpp`, which exposes a small C ABI over `whisper.cpp`. It loads model weights once, warms the engine with a silent inference, and keeps the Whisper context resident between utterances.
 
@@ -89,7 +91,7 @@ This is one SYCL-enabled native build, not independently documented CPU and GPU 
 
 `PortalKeyboard` creates an XDG RemoteDesktop session and asks for keyboard permission. It normalizes typographic characters (curly quotes, dashes, ellipses, non-breaking spaces) to US ASCII equivalents, translates them to evdev keycodes, and sends them via `NotifyKeyboardKeycode` to the active portal session. It persists a restore token with mode `0600` so a desktop can restore consent in later runs.
 
-There is no `/dev/uinput` fallback in the current implementation. Text insertion can fail if the portal is missing, consent is denied, the session is revoked, or a character is not represented by the key map.
+For characters outside the US layout, Wispo sends Ctrl+Shift+U, hexadecimal digits and a space. This depends on Unicode entry support in the target app or input method. Text insertion also requires portal access and keyboard permission.
 
 ### UI and desktop integration
 
@@ -124,10 +126,10 @@ service start
 
 hotkey held
   -> start capture / show listening HUD
-  -> collect audio and compute live RMS level (transcribe=False)
+  -> collect audio, update RMS level and optionally stream TinyASR drafts
 
 hotkey released
-  -> single-pass final transcription
+  -> finish the stream or transcribe buffered audio
   -> dictionary processing
   -> hide HUD
   -> portal keystroke injection

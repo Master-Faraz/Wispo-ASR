@@ -12,15 +12,19 @@ import subprocess
 import sys
 import time
 import wave
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import psutil
 
 from wispo.application import Final, Partial, TranscriptionApp
+from wispo.asr.base import StreamingEngine
 from wispo.asr.factory import create_engine
+from wispo.asr.packs import LANGUAGES
 from wispo.asr.whisper_cpp import ensure_intel_runtime
-from wispo.config import load_config
+from wispo.config import Config, load_config
+from wispo.models import TINYASR_MODEL, model_spec
 from wispo.metrics import (
     cpu_model,
     gpu_busy_percent,
@@ -31,10 +35,37 @@ from wispo.metrics import (
 )
 
 
-def transcribe_main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Hold a key, speak, and print the transcript.")
+def _asr_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--device", choices=("auto", "sycl", "cpu"), default=None)
+    parser.add_argument(
+        "--tinyasr-language", metavar="CODE",
+        help="Use an installed TinyASR language (e.g. hi, en, es) or auto for this command.",
+    )
+
+
+def _asr_config(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Config:
+    config = load_config(args.config)
+    asr = config.asr
+    if args.tinyasr_language:
+        code = args.tinyasr_language
+        if code != "auto" and code not in LANGUAGES:
+            parser.error(f"Unknown TinyASR language {code}")
+        path = model_spec(TINYASR_MODEL).path_for_language(code)
+        asr = replace(
+            asr, backend="tinyasr", model=TINYASR_MODEL,
+            model_path=str(path), tinyasr_language=code,
+        )
+    if asr.backend == "whisper_cpp":
+        ensure_intel_runtime()
+    if args.device:
+        asr = replace(asr, device=args.device)
+    return replace(config, asr=asr)
+
+
+def transcribe_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Hold a key, speak, and print the transcript.")
+    _asr_options(parser)
     parser.add_argument(
         "--key",
         default="leftctrl",
@@ -46,11 +77,7 @@ def transcribe_main(argv: list[str] | None = None) -> int:
         help="Type the finished sentence into the focused window. Hold Ctrl and the Windows key.",
     )
     args = parser.parse_args(argv)
-    config = load_config(args.config)
-    if config.asr.backend == "whisper_cpp":
-        ensure_intel_runtime()
-    if args.device:
-        config = _with_device(config, args.device)
+    config = _asr_config(parser, args)
 
     from wispo.hotkey.linux import HoldChord, HoldKey, OverviewKey
 
@@ -178,8 +205,8 @@ def _inject_final(keyboard, text: str, dictionary) -> None:
 
 def benchmark_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure model load, memory, and RTF.")
-    parser.add_argument("--config", type=Path, default=None)
-    parser.add_argument("--device", choices=("auto", "sycl", "cpu"), default=None)
+    _asr_options(parser)
+    parser.add_argument("--stream", action="store_true", help="Measure TinyASR streaming and release time.")
     parser.add_argument(
         "--wav",
         type=Path,
@@ -187,11 +214,9 @@ def benchmark_main(argv: list[str] | None = None) -> int:
         help="16-bit PCM wav. Defaults to whisper.cpp's jfk sample.",
     )
     args = parser.parse_args(argv)
-    config = load_config(args.config)
-    if config.asr.backend == "whisper_cpp":
-        ensure_intel_runtime()
-    if args.device:
-        config = _with_device(config, args.device)
+    config = _asr_config(parser, args)
+    if args.stream and config.asr.backend != "tinyasr":
+        parser.error("--stream requires TinyASR")
     wav_path = args.wav or (
         config.resolve("third_party/whisper.cpp/samples/jfk.wav")
     )
@@ -208,7 +233,16 @@ def benchmark_main(argv: list[str] | None = None) -> int:
     cpu = psutil.Process()
     cpu.cpu_percent(interval=None)
     infer_started = time.perf_counter()
-    text = engine.finalize(audio)
+    if args.stream:
+        assert isinstance(engine, StreamingEngine)
+        frame = max(1, config.audio.sample_rate * config.audio.frame_ms // 1000)
+        for offset in range(0, len(audio), frame):
+            engine.transcribe_chunk(audio[offset:offset + frame])
+        released = time.perf_counter()
+        text = engine.finish_stream()
+        release_ms = (time.perf_counter() - released) * 1000
+    else:
+        text = engine.finalize(audio)
     infer_seconds = time.perf_counter() - infer_started
     cpu_percent = cpu.cpu_percent(interval=None)
     busy = gpu_busy_percent(gpu_before, sample_gpu(), infer_seconds * 1000.0) if gpu_before else None
@@ -245,6 +279,8 @@ def benchmark_main(argv: list[str] | None = None) -> int:
     print(f"RTF:              {rtf:.2f}")
     print(f"Audio:            {audio_seconds:.2f} s")
     print(f"Infer:            {infer_seconds * 1000:.0f} ms")
+    if args.stream:
+        print(f"Stream finish:    {release_ms:.0f} ms")
     print()
     print("Transcript:")
     print(text or "(empty)")
@@ -283,12 +319,6 @@ def _print_banner(app: TranscriptionApp) -> None:
     print(f"Model: {app.config.asr.model}")
     print(f"Quantization: {app.config.asr.effective_quantization}")
     print()
-
-
-def _with_device(config, device: str):
-    from dataclasses import replace
-
-    return replace(config, asr=replace(config.asr, device=device))
 
 
 def update_main(argv: list[str] | None = None) -> int:

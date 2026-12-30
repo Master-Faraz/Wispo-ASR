@@ -5,7 +5,7 @@ MODEL="${1:-small.en}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ "$MODEL" == "tinyasr.en" ]]; then
   cd "$ROOT"
-  exec uv run python -c 'from wispo.models import download_model; print(download_model("tinyasr.en"))'
+  exec uv run python -c 'import sys; from wispo.models import download_model; print(download_model("tinyasr.en", language=sys.argv[1]))' "${2:-en}"
 fi
 TARGET_DIR="$ROOT/models"
 TARGET_FILE="$TARGET_DIR/ggml-${MODEL}.bin"

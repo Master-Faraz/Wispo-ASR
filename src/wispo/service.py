@@ -186,7 +186,7 @@ def _listen(
 ) -> None:
     from gi.repository import GLib
 
-    from wispo.application import TranscriptionApp
+    from wispo.application import Partial, TranscriptionApp
     from wispo.cli import _inject_final
     from wispo.hotkey.linux import HoldChord, OverviewKey
     from wispo.injection.portal import PortalKeyboard
@@ -445,9 +445,12 @@ def _listen(
                             status.set_state("recording")
                         if hud is not None:
                             hud.start_listening()
-                    app.read_once(force_speech=True, transcribe=False)
+                    live = config.asr.backend == "tinyasr" and config.streaming.tinyasr_live
+                    event = app.read_once(force_speech=True, transcribe=live)
                     if hud is not None:
                         hud.set_audio_level(app.last_audio_level)
+                        if live and config.streaming.preview and isinstance(event, Partial):
+                            hud.set_preview(event.text)
                 elif recording:
                     logging.info("hotkey up: stopping recording and finalizing")
                     if status is not None:
