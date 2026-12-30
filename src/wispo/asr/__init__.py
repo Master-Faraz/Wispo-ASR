@@ -1,1 +1,1 @@
-"""Local ASR engines, device selection and transcript handling."""
+"""Local TinyASR recognition."""

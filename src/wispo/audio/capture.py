@@ -1,18 +1,17 @@
 """Read the Linux microphone as 16 kHz mono float samples.
 
-whisper.cpp expects that exact shape: 16 kHz, one channel, float32 in
+TinyASR expects that exact shape: 16 kHz, one channel, float32 in
 [-1, 1]. ALSA is used directly because libasound is already on the machine
 and the capture path should not grow a PortAudio dependency.
 
 One read() call returns one frame. The engine feeds that frame to the VAD
-and, when the VAD says speech, into the chunker.
+and, when the VAD says speech, into the recognizer.
 """
 
 from __future__ import annotations
 
 import ctypes
 import json
-import logging
 import os
 import queue
 import threading
@@ -58,7 +57,7 @@ class AudioCapture:
         description: str | None = None,
     ) -> None:
         if sample_rate != 16000:
-            raise ValueError("whisper.cpp requires 16000 Hz audio")
+            raise ValueError("TinyASR requires 16000 Hz audio")
         self.device = device
         self.pipewire_target = pipewire_target
         self.description = description or device

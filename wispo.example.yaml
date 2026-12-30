@@ -1,0 +1,12 @@
+audio:
+  device: auto
+asr:
+  threads: 4
+  tinyasr_language: en
+  tinyasr_candidates: []
+streaming:
+  tinyasr_live: true
+  preview: false
+hotkey:
+  keys: [ctrl, super]
+dictionary: []

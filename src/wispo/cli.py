@@ -1,9 +1,4 @@
-"""Command line for the Stage 1 engine.
-
-`python -m wispo.transcribe` listens until Ctrl+C.
-`python -m wispo.benchmark` times one file and prints the measurements
-the model choice will be based on.
-"""
+"""Wispo ASR desktop, download and diagnostic commands."""
 
 from __future__ import annotations
 
@@ -18,26 +13,21 @@ from pathlib import Path
 import numpy as np
 import psutil
 
-from wispo.application import Final, Partial, TranscriptionApp
-from wispo.asr.base import StreamingEngine
+from wispo.application import Partial, TranscriptionApp
 from wispo.asr.factory import create_engine
 from wispo.asr.packs import LANGUAGES
-from wispo.asr.whisper_cpp import ensure_intel_runtime
 from wispo.config import Config, load_config
-from wispo.models import TINYASR_MODEL, model_spec
 from wispo.metrics import (
     cpu_model,
-    gpu_busy_percent,
     peak_rss_mb,
     process_rss_mb,
     ram_total_gb,
-    sample_gpu,
 )
+from wispo.models import download_model
 
 
 def _asr_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=Path, default=None)
-    parser.add_argument("--device", choices=("auto", "sycl", "cpu"), default=None)
     parser.add_argument(
         "--tinyasr-language", metavar="CODE",
         help="Use an installed TinyASR language (e.g. hi, en, es) or auto for this command.",
@@ -51,15 +41,7 @@ def _asr_config(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Co
         code = args.tinyasr_language
         if code != "auto" and code not in LANGUAGES:
             parser.error(f"Unknown TinyASR language {code}")
-        path = model_spec(TINYASR_MODEL).path_for_language(code)
-        asr = replace(
-            asr, backend="tinyasr", model=TINYASR_MODEL,
-            model_path=str(path), tinyasr_language=code,
-        )
-    if asr.backend == "whisper_cpp":
-        ensure_intel_runtime()
-    if args.device:
-        asr = replace(asr, device=args.device)
+        asr = replace(asr, tinyasr_language=code)
     return replace(config, asr=asr)
 
 
@@ -85,12 +67,8 @@ def transcribe_main(argv: list[str] | None = None) -> int:
     keyboard = None
     overview = None
     dictionary = None
-    _print_banner(app)
+    print(app.engine.system_info())
     print(f"Mic: {app.capture.description}")
-    if app.device.use_gpu:
-        print("Inference: Intel Arc GPU through whisper.cpp SYCL. The model stays on the GPU.")
-    else:
-        print(f"Inference: {config.asr.backend} CPU.")
     print()
     if args.inject:
         from wispo.injection.portal import PortalError, PortalKeyboard
@@ -144,7 +122,7 @@ def transcribe_main(argv: list[str] | None = None) -> int:
                     recording = True
                     print()
                     print("Recording...")
-                event = app.read_once(force_speech=True, transcribe=True)
+                event = app.read_once(force_speech=True, transcribe=config.streaming.tinyasr_live)
                 # The terminal shows live previews. --inject types only the final text.
                 if keyboard is None and isinstance(event, Partial) and event.text:
                     print(f"[partial] {event.text}", flush=True)
@@ -188,6 +166,7 @@ def _print_final(text: str) -> None:
 
 def _inject_final(keyboard, text: str, dictionary) -> None:
     import logging
+
     from wispo.injection.keymap import UnsupportedCharacter
     from wispo.injection.portal import PortalError
 
@@ -210,31 +189,27 @@ def benchmark_main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--wav",
         type=Path,
-        default=None,
-        help="16-bit PCM wav. Defaults to whisper.cpp's jfk sample.",
+        required=True,
+        help="Path to a 16 kHz, 16-bit PCM WAV file (mono or stereo).",
     )
     args = parser.parse_args(argv)
     config = _asr_config(parser, args)
-    if args.stream and config.asr.backend != "tinyasr":
-        parser.error("--stream requires TinyASR")
-    wav_path = args.wav or (
-        config.resolve("third_party/whisper.cpp/samples/jfk.wav")
-    )
-    audio = read_wav(wav_path)
+    audio = read_wav(args.wav)
 
     idle_rss = process_rss_mb()
-    engine, device = create_engine(config)
+    engine = create_engine(config)
     load_started = time.perf_counter()
-    engine.start()
+    try:
+        engine.start()
+    except (FileNotFoundError, RuntimeError) as exc:
+        parser.error(str(exc))
     load_seconds = time.perf_counter() - load_started
     model_rss = process_rss_mb()
 
-    gpu_before = sample_gpu() if device.use_gpu else None
     cpu = psutil.Process()
     cpu.cpu_percent(interval=None)
     infer_started = time.perf_counter()
     if args.stream:
-        assert isinstance(engine, StreamingEngine)
         frame = max(1, config.audio.sample_rate * config.audio.frame_ms // 1000)
         for offset in range(0, len(audio), frame):
             engine.transcribe_chunk(audio[offset:offset + frame])
@@ -245,37 +220,22 @@ def benchmark_main(argv: list[str] | None = None) -> int:
         text = engine.finalize(audio)
     infer_seconds = time.perf_counter() - infer_started
     cpu_percent = cpu.cpu_percent(interval=None)
-    busy = gpu_busy_percent(gpu_before, sample_gpu(), infer_seconds * 1000.0) if gpu_before else None
     audio_seconds = audio.size / config.audio.sample_rate
     rtf = infer_seconds / audio_seconds if audio_seconds else 0.0
 
-    print("Wispo Benchmark")
+    print("Wispo ASR Benchmark")
     print("──────────────────────────────")
     print()
     print("Hardware")
     print(f"CPU: {cpu_model()}")
-    if device.use_gpu:
-        print(f"GPU: {device.name}")
     print(f"RAM: {ram_total_gb():.0f} GB")
     print()
-    print(f"Model: {config.asr.model}")
-    print(f"Backend: {config.asr.backend}")
-    print(f"Device: {device.label}")
-    print(f"Quantization: {config.asr.effective_quantization}")
-    print()
+    print("TinyASR INT4 on CPU")
     print(f"Model load:       {load_seconds:.2f} s")
     print(f"Idle RAM:         {idle_rss:.0f} MB")
     print(f"Model RAM:        {max(0.0, model_rss - idle_rss):.0f} MB")
     print(f"Peak RAM:         {peak_rss_mb():.0f} MB")
-    if device.use_gpu:
-        print("GPU memory:       shared with system RAM")
     print(f"CPU utilization:  {cpu_percent:.0f} %")
-    if not device.use_gpu:
-        print("GPU utilization:  disabled")
-    elif busy is None:
-        print("GPU utilization:  unavailable")
-    else:
-        print(f"GPU utilization:  {busy:.0f} %")
     print(f"RTF:              {rtf:.2f}")
     print(f"Audio:            {audio_seconds:.2f} s")
     print(f"Infer:            {infer_seconds * 1000:.0f} ms")
@@ -311,82 +271,26 @@ def read_wav(path: Path) -> np.ndarray:
     return np.ascontiguousarray(audio, dtype=np.float32)
 
 
-def _print_banner(app: TranscriptionApp) -> None:
-    print("Wispo Transcription Engine")
-    print()
-    print(f"Backend: {app.config.asr.backend}")
-    print(f"Device: {app.device.name}")
-    print(f"Model: {app.config.asr.model}")
-    print(f"Quantization: {app.config.asr.effective_quantization}")
-    print()
-
-
-def update_main(argv: list[str] | None = None) -> int:
-    """Check for latest releases from the GitHub repository."""
-    import json
-    import urllib.request
-    from importlib.metadata import version as get_pkg_version
-
-    current_version = "0.2.0"
-    try:
-        current_version = get_pkg_version("wispo")
-    except Exception:
-        pass
-
-    repo = "Master-Faraz/Wispo"
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
-
-    print(f"Wispo current version: v{current_version}")
-    print(f"Checking for updates from https://github.com/{repo}...")
-
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"Wispo-Updater/{current_version}",
-            "Accept": "application/vnd.github.v3+json",
-        },
-    )
-
-    try:
-        with urllib.request.urlopen(req, timeout=10) as response:
-            if response.status == 200:
-                data = json.loads(response.read().decode("utf-8"))
-                tag_name = data.get("tag_name", "").lstrip("v")
-                html_url = data.get("html_url", "")
-                assets = data.get("assets", [])
-
-                if tag_name and tag_name != current_version:
-                    print(f"\n🎉 A new version of Wispo is available: v{tag_name} (current: v{current_version})")
-                    print(f"Release notes: {html_url}\n")
-
-                    tar_url = None
-                    deb_url = None
-                    for asset in assets:
-                        name = asset.get("name", "")
-                        if name.endswith(".tar.gz"):
-                            tar_url = asset.get("browser_download_url")
-                        elif name.endswith(".deb"):
-                            deb_url = asset.get("browser_download_url")
-
-                    if deb_url:
-                        print(f"Debian/Ubuntu package: {deb_url}")
-                    if tar_url:
-                        print(f"Universal tarball:     {tar_url}")
-                    print("\nTo update, download the package for your system or re-run install.sh.")
-                else:
-                    print(f"✅ Wispo is up to date (v{current_version}).")
-                return 0
-    except Exception as exc:
-        print(f"Could not check for updates: {exc}")
-        print(f"Visit https://github.com/{repo}/releases to check manually.")
-        return 1
+def download_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Download language packs or the automatic detector.")
+    parser.add_argument("codes", nargs="*", metavar="CODE", help="Language codes, or auto for TinyLID")
+    parser.add_argument("--list", action="store_true", help="List all language and writing-system codes")
+    args = parser.parse_args(argv)
+    if args.list:
+        for code, (label, _) in LANGUAGES.items():
+            print(f"{code:20} {label}")
+        return 0
+    for code in args.codes or ["en"]:
+        if code != "auto" and code not in LANGUAGES:
+            parser.error(f"Unknown language {code}. Use download --list for available codes.")
+        print(download_model(code))
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
 
-    # Bare `wispo` command launches the desktop background service
+    # Bare `wispo-asr` command launches the desktop background service
     if not args_list:
         from wispo.service import main as service_main
 
@@ -397,19 +301,19 @@ def main(argv: list[str] | None = None) -> int:
 
         ver = "0.2.0"
         try:
-            ver = get_pkg_version("wispo")
+            ver = get_pkg_version("wispo-asr")
         except Exception:
             pass
-        print(f"Wispo v{ver}")
+        print(f"Wispo ASR v{ver}")
         return 0
 
     parser = argparse.ArgumentParser(
-        prog="wispo",
-        description="Wispo - Local offline speech transcription service for Linux",
+        prog="wispo-asr",
+        description="Wispo ASR - Local offline speech transcription service for Linux",
     )
     parser.add_argument(
         "command",
-        choices=("service", "settings", "transcribe", "benchmark", "update"),
+        choices=("service", "settings", "transcribe", "benchmark", "download"),
         help="Command to run (default: service)",
     )
     parser.add_argument("rest", nargs=argparse.REMAINDER)
@@ -423,8 +327,8 @@ def main(argv: list[str] | None = None) -> int:
         from wispo.settings import main as settings_main
 
         return settings_main(args.rest)
-    elif args.command == "update":
-        return update_main(args.rest)
+    elif args.command == "download":
+        return download_main(args.rest)
     elif args.command == "transcribe":
         return transcribe_main(args.rest)
     elif args.command == "benchmark":

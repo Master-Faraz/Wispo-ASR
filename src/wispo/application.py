@@ -1,6 +1,4 @@
-"""Microphone to text. Hold-to-talk decodes the finished recording.
-Live previews use either a native stream or overlapping Whisper windows.
-"""
+"""Push-to-talk capture with live or full-recording TinyASR recognition."""
 
 from __future__ import annotations
 
@@ -9,20 +7,12 @@ from typing import Callable
 
 import numpy as np
 
-from wispo.asr.accumulator import TranscriptAccumulator
-from wispo.asr.base import StreamingEngine
-from wispo.asr.chunker import SlidingChunker
-from wispo.asr.device import DeviceInfo
 from wispo.asr.factory import create_engine
 from wispo.audio.buffer import AudioRing
 from wispo.audio.capture import AudioCapture
 from wispo.audio.sources import resolve_mic
 from wispo.audio.vad import EnergyVad
 from wispo.config import Config
-
-# whisper's useful context is 30 seconds. A longer final pass would be cut
-# by the model anyway, so past that we trust the merged windows.
-_MAX_FINAL_SECONDS = 30
 
 
 @dataclass
@@ -42,10 +32,10 @@ class Final:
 
 
 class TranscriptionApp:
-    def __init__(self, config: Config, device: DeviceInfo | None = None) -> None:
+    def __init__(self, config: Config) -> None:
         self.config = config
-        self.engine, self.device = create_engine(config, device)
-        self._stream: StreamingEngine | None = None
+        self.engine = create_engine(config)
+        self._streaming = False
         mic = resolve_mic(config.audio.device)
         self.capture = AudioCapture(
             device=mic.alsa_device,
@@ -64,17 +54,9 @@ class TranscriptionApp:
         )
         preroll_samples = int(config.audio.sample_rate * config.vad.preroll_ms / 1000)
         self.preroll = AudioRing(max(1, preroll_samples))
-        self.chunker = SlidingChunker(
-            sample_rate=config.audio.sample_rate,
-            chunk_ms=config.streaming.chunk_ms,
-            length_ms=max(config.streaming.length_ms, config.streaming.chunk_ms),
-        )
-        self.accumulator = TranscriptAccumulator()
         self._recording = False
         self._in_speech = False
         self._utterance_frames: list[np.ndarray] = []
-        self._utterance_samples: int = 0
-        self._saw_window = False
         self.last_audio_level: float = 0.0
 
     @property
@@ -94,10 +76,11 @@ class TranscriptionApp:
             try:
                 self.capture.start()
                 self.capture.read(timeout=0.1)
-                self.capture.stop()
                 self._audio_warmed = True
-            except Exception:
+            except (RuntimeError, OSError):
                 pass
+            finally:
+                self.capture.stop()
 
     def reload_model(
         self,
@@ -107,28 +90,22 @@ class TranscriptionApp:
         """Switch between recordings. Restore the old model if the new load fails."""
         if self._recording:
             raise RuntimeError("Finish recording before switching models")
-        engine, device = create_engine(config)
-        was_loaded = self.engine.loaded
-        if on_progress:
-            on_progress(15, "Unloading Model...", "Releasing existing context")
-        # whisper.cpp owns a single global context. Close it before starting another.
-        self.engine.close()
+        engine = create_engine(config)
         try:
             if on_progress:
-                on_progress(35, "Loading Model...", f"Reading {config.asr.model} into memory")
+                on_progress(35, "Loading language pack", config.asr.tinyasr_language)
             engine.start()
             if on_progress:
-                on_progress(65, "Warming Up...", device.name)
+                on_progress(65, "Warming up", "TinyASR on CPU")
             engine.warmup()
         except Exception:
             engine.close()
-            if was_loaded:
-                self.load_model()
             raise
-        self.engine, self.device, self.config = engine, device, config
+        self.engine.close()
+        self.engine, self.config = engine, config
         self._prime_audio()
         if on_progress:
-            on_progress(100, "Engine Ready", f"{device.name} • {config.asr.model}")
+            on_progress(100, "Engine Ready", engine.system_info())
 
     def update_audio_device(self, device_name: str) -> None:
         """Switch audio capture device on the fly."""
@@ -175,13 +152,11 @@ class TranscriptionApp:
                 return ""
             leftovers = self.capture.drain()
             if leftovers:
-                tail = np.concatenate(leftovers)
-                if self._stream is not None:
-                    self._stream.transcribe_chunk(tail)
+                if self._streaming:
+                    self.engine.transcribe_chunk(np.concatenate(leftovers))
                 else:
                     self._utterance_frames.extend(leftovers)
-                    if self._saw_window:
-                        self.chunker.push(tail)
+                    self._in_speech = True
             final = self._finish_utterance() if self._in_speech else None
             return final.text if final else ""
         finally:
@@ -234,11 +209,7 @@ class TranscriptionApp:
 
     def _begin_utterance(self) -> None:
         self._in_speech = True
-        self._saw_window = False
-        self.accumulator.reset()
-        self.chunker.reset()
         self._utterance_frames.clear()
-        self._utterance_samples = 0
 
     def _on_speech(
         self,
@@ -253,94 +224,30 @@ class TranscriptionApp:
             self.preroll.clear()
             if pre.size:
                 frame = np.concatenate((pre, frame))
-        if opening and transcribe and isinstance(self.engine, StreamingEngine):
-            self._stream = self.engine
-        if self._stream is not None:
-            text = self._stream.transcribe_chunk(frame)
-            if not text:
-                return None
-            return Partial(
-                text, self._stream.committed, self._stream.partial,
-                self._stream.last_audio_seconds, self._stream.last_infer_seconds,
-            )
-        self._utterance_frames.append(frame)
-        self._utterance_samples += frame.size
-        max_samples = _MAX_FINAL_SECONDS * self.config.audio.sample_rate
-        while self._saw_window and self._utterance_frames and self._utterance_samples > max_samples:
-            popped = self._utterance_frames.pop(0)
-            self._utterance_samples -= popped.size
-        if not transcribe:
+            self._streaming = transcribe
+        if not self._streaming:
+            self._utterance_frames.append(frame)
             return None
-        window = self.chunker.push(frame)
-        if window is None:
-            return None
-        self._saw_window = True
-        text = self.engine.transcribe_chunk(window)
+        text = self.engine.transcribe_chunk(frame)
         if not text:
             return None
-        self.accumulator.merge(text)
         return Partial(
-            text=self.accumulator.text,
-            committed=self.accumulator.committed,
-            partial=self.accumulator.partial,
-            audio_seconds=self.engine.last_audio_seconds,
-            infer_seconds=self.engine.last_infer_seconds,
+            text, self.engine.committed, self.engine.partial,
+            self.engine.last_audio_seconds, self.engine.last_infer_seconds,
         )
 
     def _finish_utterance(self) -> Final | None:
-        self._in_speech = False
-        if self._stream is not None:
-            stream = self._stream
-            phrase = stream.finish_stream()
-            self._reset_utterance()
-            return Final(phrase, stream.last_audio_seconds, stream.last_infer_seconds) if phrase else None
-        leftover = self.chunker.flush()
-        audio = (
-            np.concatenate(self._utterance_frames)
-            if self._utterance_frames
-            else np.zeros(0, dtype=np.float32)
-        )
-        max_samples = _MAX_FINAL_SECONDS * self.config.audio.sample_rate
-        if audio.size > max_samples:
-            if self._saw_window and leftover is not None and leftover.size:
-                text = self.engine.finalize(leftover)
-                if text:
-                    self.accumulator.merge(text)
-                phrase = self.accumulator.finish()
-            else:
-                final_phrase = self.engine.finalize(audio)
-                if final_phrase:
-                    self.accumulator.reset()
-                    self.accumulator.merge(final_phrase)
-                    phrase = self.accumulator.finish()
-                else:
-                    phrase = self.accumulator.finish()
-        elif audio.size >= int(0.3 * self.config.audio.sample_rate):
-            final_phrase = self.engine.finalize(audio)
-            if final_phrase:
-                self.accumulator.reset()
-                self.accumulator.merge(final_phrase)
-                phrase = self.accumulator.finish()
-            else:
-                phrase = self.accumulator.finish()
+        if self._streaming:
+            phrase = self.engine.finish_stream()
         else:
-            phrase = self.accumulator.finish() if self._saw_window else ""
+            audio = self._utterance
+            phrase = self.engine.finalize(audio) if audio.size >= 0.3 * self.config.audio.sample_rate else ""
         self._reset_utterance()
-        if not phrase:
-            return None
-        return Final(
-            text=phrase,
-            audio_seconds=self.engine.last_audio_seconds,
-            infer_seconds=self.engine.last_infer_seconds,
-        )
+        return Final(phrase, self.engine.last_audio_seconds, self.engine.last_infer_seconds) if phrase else None
 
     def _reset_utterance(self) -> None:
-        self._stream = None
+        self._streaming = False
         self._in_speech = False
-        self._saw_window = False
         self._utterance_frames.clear()
-        self._utterance_samples = 0
-        self.chunker.reset()
-        self.accumulator.reset()
         self.vad.reset()
         self.preroll.clear()

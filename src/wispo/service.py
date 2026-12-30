@@ -14,7 +14,6 @@ settings window instead of starting another listener.
 
 from __future__ import annotations
 
-import html
 import logging
 import os
 import queue
@@ -23,19 +22,15 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from pathlib import Path
 
 from jeepney import DBusAddress, new_method_call
 from jeepney.bus_messages import message_bus
 from jeepney.io.blocking import open_dbus_connection
 
 from wispo.config import load_config, project_root
-from wispo.desktop import install_desktop_entry
+from wispo.desktop import SERVICE_NAME, SERVICE_PATH, install_desktop_entry
 from wispo.injection.portal import PortalError, _checked
-
-_BUS_NAME = "org.wispo.Service"
-_SERVICE_PATH = "/org/wispo/Service"
-_SERVICE = "org.wispo.Service"
+from wispo.paths import state_dir
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,16 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     if _already_running():
         _call("OpenSettings")
         return 0
-    # Prepare shared-library paths before GTK and the listener start. A later
-    # switch from TinyASR to Whisper must never restart a running service.
-    from wispo.asr.whisper_cpp import ensure_intel_runtime
-
-    ensure_intel_runtime()
-    install_desktop_entry(
-        sys.executable,
-        str(project_root()),
-        command=os.environ.get("WISPO_DESKTOP_LAUNCHER"),
-    )
+    if not os.environ.get("WISPO_ASR_PACKAGED"):
+        install_desktop_entry(sys.executable, str(project_root()))
     return _run()
 
 
@@ -160,7 +147,7 @@ def _run() -> int:
     )
     worker.start()
     try:
-        application.run(None)
+        application.run([])
     finally:
         stop_event.set()
         if system_bus is not None and sleep_sub_id is not None:
@@ -195,6 +182,12 @@ def _listen(
     def finish() -> None:
         GLib.idle_add(_quit_gtk)
 
+    def request_keyboard() -> None:
+        try:
+            keyboard.open()
+        except PortalError:
+            logging.warning("Keyboard permission unavailable. Retrying on insertion.")
+
     config = load_config()
     app = TranscriptionApp(config)
     keyboard = PortalKeyboard()
@@ -203,8 +196,6 @@ def _listen(
     hold = None
     recording = False
     try:
-        logging.info("opening the input session")
-        keyboard.open()
         hotkey_keys = {k.lower() for k in config.hotkey.keys}
         # Only suppress GNOME's overlay key if the user specifically chose the bare Super key alone.
         # Copilot key and combo chords do not trigger GNOME's overview, so touching system settings
@@ -219,80 +210,21 @@ def _listen(
             overview = None
         if status is not None:
             status.set_state("processing")
-        logging.info("loading and warming up the model")
-
-        load_error = None
-        if app.engine.model_path.is_file():
-            stop_ticker = threading.Event()
-
-            def _progress_ticker():
-                stages = [
-                    (25, 1.2, "Loading Model...", "Reading weights into memory"),
-                    (45, 2.0, "Compiling GPU Shaders...", "Initializing Level Zero backend"),
-                    (65, 2.5, "Compiling GPU Shaders...", "JIT-compiling SYCL kernels"),
-                    (82, 2.0, "Warming Up Pipeline...", "Running dummy inference pass"),
-                    (94, 1.5, "Priming Audio Pipeline...", "Testing microphone capture"),
-                ]
-                if not app.device.use_gpu:
-                    del stages[1:3]
-                pct = 10
-                if settings is not None:
-                    settings.set_loading_progress(pct, "Starting Engine...", "Initializing runtime")
-                for target_pct, duration, title, subtitle in stages:
-                    steps = 10
-                    step_sleep = duration / steps
-                    increment = (target_pct - pct) / steps
-                    for _ in range(steps):
-                        if stop_ticker.is_set():
-                            return
-                        pct += increment
-                        if settings is not None:
-                            settings.set_loading_progress(int(pct), title, subtitle)
-                        time.sleep(step_sleep)
-
-            ticker_thread = threading.Thread(target=_progress_ticker, daemon=True, name="startup-progress")
-            ticker_thread.start()
-
-            try:
-                app.load_model(warmup=True)
-            except (OSError, RuntimeError) as exc:
-                app.engine.close()
-                load_error = str(exc)
-                logging.warning("model unavailable at startup (%s)", exc)
-            finally:
-                stop_ticker.set()
-                ticker_thread.join(timeout=0.5)
-        else:
-            logging.warning(
-                "model not found at startup (%s); waiting for download in Settings",
-                app.engine.model_path,
-            )
-
-        if app.engine.loaded:
+        if settings is not None:
+            settings.set_loading_progress(20, "Loading TinyASR", "CPU")
+        try:
+            app.load_model(warmup=True)
+        except (OSError, RuntimeError) as exc:
+            app.engine.close()
+            logging.warning("TinyASR unavailable at startup (%s)", type(exc).__name__)
             if settings is not None:
-                settings.set_loading_progress(100, "Engine Ready", f"{app.device.name} • {config.asr.model}")
-                time.sleep(0.15)
-                settings.set_model_loaded(f"{app.device.name} • {config.asr.model}")
+                settings.set_loading_progress(0, "Pack unavailable", "Open Dictation")
+                settings._idle(settings._status_label.set_text, str(exc))
+        else:
+            if settings is not None:
+                settings.set_model_loaded(app.engine.system_info())
+            request_keyboard()
 
-            logging.info(
-                "model %s on %s (%s)",
-                config.asr.model,
-                app.device.name,
-                app.device.label,
-            )
-        elif settings is not None and load_error:
-            settings.set_loading_progress(0, "Load failed", "Check the selected model")
-            settings._idle(settings._status_label.set_text, load_error)
-        elif settings is not None:
-            settings.set_loading_progress(
-                0,
-                "No Model Downloaded",
-                "Download a model & click Save",
-            )
-            settings._idle(
-                settings._status_label.set_markup,
-                "<span font_size='8.5pt' color='#fbbf24'>● No model downloaded — download one in the Model tab and click Save.</span>",
-            )
         hold = HoldChord(config.hotkey.keys)
         hold.start()
         if status is not None:
@@ -311,6 +243,7 @@ def _listen(
                             status.set_state("idle")
                         if hud is not None:
                             hud.finish()
+                    keyboard.close()
                     was_loaded = app.engine.loaded
                     try:
                         app.capture.stop()
@@ -333,7 +266,7 @@ def _listen(
                         try:
                             app.reload_model(config)
                             if settings is not None:
-                                settings.set_model_loaded(f"{app.device.name} • {config.asr.model}")
+                                settings.set_model_loaded(app.engine.system_info())
                             logging.info("ASR engine reinitialized successfully")
                         except Exception:
                             logging.exception("failed to reinitialize ASR engine after resume")
@@ -378,8 +311,10 @@ def _listen(
                         old_chord = tuple(k.lower() for k in config.hotkey.keys)
                         if new_chord != old_chord:
                             try:
-                                if hold is not None:
-                                    hold.stop()
+                                replacement = HoldChord(new_config.hotkey.keys)
+                                replacement.start()
+                                hold.stop()
+                                hold = replacement
                                 new_hotkey_keys = set(new_chord)
                                 old_hotkey_keys = set(old_chord)
                                 needs_overview = new_hotkey_keys == {"super"}
@@ -398,11 +333,10 @@ def _listen(
                                         except Exception:
                                             pass
                                         overview = None
-                                hold = HoldChord(new_config.hotkey.keys)
-                                hold.start()
-                                logging.info("hotkey updated to %s", new_config.hotkey.keys)
-                            except Exception:
-                                logging.exception("failed to update hotkey chord")
+                                logging.info("hotkey updated")
+                            except (RuntimeError, OSError):
+                                logging.warning("shortcut unavailable, retaining previous shortcut")
+                                new_config = replace(new_config, hotkey=config.hotkey)
 
                         # 5. Model update (also handles initial load after downloading a missing default model)
                         if not app.engine.loaded or new_config.asr != config.asr:
@@ -413,27 +347,28 @@ def _listen(
                                     if settings is not None:
                                         settings.set_loading_progress(pct, title, subtitle)
 
+                                first_load = not app.engine.loaded
                                 app.reload_model(new_config, on_progress=_report_progress)
+                                if first_load:
+                                    request_keyboard()
                                 if settings is not None:
-                                    settings.set_model_loaded(f"{app.device.name} • {new_config.asr.model}")
-                                logging.info("model reloaded: %s", new_config.asr.model)
+                                    settings.set_model_loaded(app.engine.system_info())
+                                logging.info("language pack reloaded")
                             except Exception as exc:
-                                logging.exception("failed to reload model %s", new_config.asr.model)
+                                logging.warning("language pack reload failed (%s)", type(exc).__name__)
                                 new_config = replace(new_config, asr=config.asr)
                                 if settings is not None:
-                                    settings._idle(
-                                        settings._status_label.set_markup,
-                                        f"<span font_size='8.5pt' color='#f87171'>● Failed to load model: {html.escape(str(exc))}</span>",
-                                    )
                                     if app.engine.loaded:
-                                        settings.set_model_loaded(f"{app.device.name} • {config.asr.model}")
+                                        settings.set_model_loaded(app.engine.system_info())
                                     else:
                                         settings.set_loading_progress(0, "Load failed", "Select another model")
                             finally:
                                 if status is not None:
                                     status.set_state("idle")
 
-                        config = new_config
+                        if settings is not None and pending_cfg != new_config:
+                            settings._idle(settings.restore_settings, pending_cfg, new_config)
+                        app.config = config = new_config
                 if not app.engine.loaded:
                     time.sleep(0.05)
                 elif hold.held.is_set():
@@ -445,7 +380,7 @@ def _listen(
                             status.set_state("recording")
                         if hud is not None:
                             hud.start_listening()
-                    live = config.asr.backend == "tinyasr" and config.streaming.tinyasr_live
+                    live = config.streaming.tinyasr_live
                     event = app.read_once(force_speech=True, transcribe=live)
                     if hud is not None:
                         hud.set_audio_level(app.last_audio_level)
@@ -466,8 +401,8 @@ def _listen(
                     _inject_final(keyboard, text, dictionary)
                 else:
                     time.sleep(0.02)
-            except Exception:
-                logging.exception("error during recording cycle; recovering state")
+            except Exception as exc:
+                logging.error("recording cycle failed (%s)", type(exc).__name__)
                 if recording:
                     try:
                         app.stop_recording()
@@ -479,8 +414,11 @@ def _listen(
                 if hud is not None:
                     hud.finish()
                 time.sleep(0.2)
-    except PortalError:
-        logging.exception("input session failed")
+    except (PortalError, RuntimeError, OSError) as exc:
+        logging.error("listener unavailable (%s)", type(exc).__name__)
+        if settings is not None:
+            settings._idle(settings._status_label.set_text, "Check keyboard access and restart Wispo ASR.")
+            stop_event.wait()
     except KeyboardInterrupt:
         return
     finally:
@@ -509,7 +447,7 @@ def _quit_gtk() -> None:
 def _already_running() -> bool:
     conn = open_dbus_connection(bus="SESSION")
     try:
-        reply = _checked(conn, message_bus.NameHasOwner(_BUS_NAME), timeout=2)
+        reply = _checked(conn, message_bus.NameHasOwner(SERVICE_NAME), timeout=2)
     except PortalError:
         return False
     finally:
@@ -520,19 +458,18 @@ def _already_running() -> bool:
 def _call(method: str) -> bool:
     conn = open_dbus_connection(bus="SESSION")
     try:
-        address = DBusAddress(_SERVICE_PATH, bus_name=_BUS_NAME, interface=_SERVICE)
+        address = DBusAddress(SERVICE_PATH, bus_name=SERVICE_NAME, interface=SERVICE_NAME)
         _checked(conn, new_method_call(address, method), timeout=2)
         return True
     except PortalError:
-        logging.error("Wispo is not running")
+        logging.error("Wispo ASR is not running")
         return False
     finally:
         conn.close()
 
 
 def _configure_log() -> None:
-    folder = Path.home() / ".local" / "state" / "wispo"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = state_dir()
     handlers: list[logging.Handler] = [logging.FileHandler(folder / "service.log")]
     if sys.stderr.isatty():
         handlers.append(logging.StreamHandler())

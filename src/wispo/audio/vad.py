@@ -1,12 +1,8 @@
 """Decide whether the latest microphone frame contains speech.
 
-whisper.cpp's stream example uses a different check: it waits until the last
-part of a long buffer is quieter than the rest, then transcribes the whole
-buffer at once. That only produces text after the person pauses.
-
-Stage 1 needs text while the person is still talking, so this detector marks
+Live transcription needs text while the person is still talking, so this detector marks
 each short frame as speech or silence. A high-pass copy is used for the
-loudness measurement only. The samples stored for whisper stay untouched,
+loudness measurement only. The samples stored for TinyASR stay untouched,
 because the model was trained on ordinary microphone audio, not filtered audio.
 """
 

@@ -1,20 +1,15 @@
-"""Load the Stage 1 settings.
-
-The YAML file is the place that names the model, the device policy, and the
-size of each audio window. The ASR code reads this object. It does not open
-the YAML itself, so a test can build a Config without a file.
-"""
+"""Wispo ASR settings. Language codes determine the installed recognition pack."""
 
 from __future__ import annotations
 
-import os
-import shutil
-from dataclasses import dataclass
+import tempfile
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import yaml
 
-from wispo.models import model_spec
+from wispo.asr.packs import LANGUAGES
+from wispo.paths import config_dir
 
 
 def project_root() -> Path:
@@ -25,39 +20,15 @@ def project_root() -> Path:
     return Path.cwd()
 
 
-def runtime_data_root() -> Path | None:
-    """Return the per-user data directory selected by a package launcher.
-
-    Source checkouts deliberately keep their configuration and models beside the
-    project. Installed packages set ``WISPO_DATA_DIR`` so a normal desktop user
-    never has to write into the root-owned application directory.
-    """
-    raw = os.environ.get("WISPO_DATA_DIR", "").strip()
-    return Path(raw).expanduser() if raw else None
-
-
-def config_path(create: bool = False) -> Path:
-    """Return the active settings file, optionally creating its user copy."""
-    data_root = runtime_data_root()
-    if data_root is None:
-        return project_root() / "wispo.yaml"
-
-    target = data_root / "wispo.yaml"
-    if create and not target.exists():
-        data_root.mkdir(parents=True, exist_ok=True)
-        template = project_root() / "wispo.yaml"
-        if template.is_file():
-            shutil.copyfile(template, target)
-        else:
-            target.write_text("{}\n", encoding="utf-8")
-    return target
+def config_path() -> Path:
+    return config_dir() / "wispo.yaml"
 
 
 @dataclass(frozen=True)
 class AudioConfig:
     sample_rate: int = 16000
     channels: int = 1
-    device: str = "default"
+    device: str = "auto"
     # VAD looks at short fixed frames. 30 ms is long enough for a stable RMS
     # reading and short enough that the start of a word is not delayed much.
     frame_ms: int = 30
@@ -65,38 +36,21 @@ class AudioConfig:
 
 @dataclass(frozen=True)
 class AsrConfig:
-    backend: str = "whisper_cpp"
-    model: str = "tiny.en"
-    model_path: str = "models/ggml-tiny.en.bin"
-    # auto: SYCL when sycl-ls lists a Level Zero GPU, otherwise CPU.
-    device: str = "auto"
-    quantization: str = "fp16"
     threads: int = 4
-    language: str = "en"
-    gpu_device: int = 0
     tinyasr_language: str = "en"
     tinyasr_candidates: tuple[str, ...] = ()
 
-    @property
-    def effective_device(self) -> str:
-        # Keep the user's Whisper preference intact while TinyASR is active.
-        return "cpu" if self.backend == "tinyasr" else self.device
-
-    @property
-    def effective_quantization(self) -> str:
-        return "int4" if self.backend == "tinyasr" else self.quantization
+    def __post_init__(self) -> None:
+        if self.tinyasr_language != "auto" and self.tinyasr_language not in LANGUAGES:
+            raise ValueError(f"Unknown TinyASR language: {self.tinyasr_language}")
+        if any(code not in LANGUAGES for code in self.tinyasr_candidates):
+            raise ValueError("Unknown automatic detection candidate")
+        if type(self.threads) is not int or self.threads < 1:
+            raise ValueError("threads must be a positive integer")
 
 
 @dataclass(frozen=True)
 class StreamingConfig:
-    # How often a window is sent to whisper while the person is still talking.
-    chunk_ms: int = 1000
-    # Audio repeated from the previous window so a word cut by the boundary
-    # is heard in both calls. The accumulator deletes the repeated words.
-    overlap_ms: int = 250
-    # How much audio one whisper call sees. Longer than chunk_ms, so each
-    # call re-hears the recent overlap instead of a clipped fragment.
-    length_ms: int = 5000
     tinyasr_live: bool = True
     preview: bool = False
 
@@ -139,22 +93,18 @@ class Config:
     dictionary: tuple[DictionaryEntry, ...] = ()
     hotkey: HotkeyConfig = HotkeyConfig()
 
-    def resolve(self, path: str) -> Path:
-        candidate = Path(path)
-        if candidate.is_file():
-            return candidate
-        data_root = runtime_data_root()
-        if data_root is not None:
-            return data_root / path
-        rooted = project_root() / path
-        return rooted
-
 
 def _section(data: dict, name: str, cls):
     raw = data.get(name) or {}
     if not isinstance(raw, dict):
         raise TypeError(f"{name} must be a mapping")
-    known = {field for field in cls.__dataclass_fields__}
+    # Ignore obsolete tuning fields only when an older file is explicitly supplied.
+    if cls is AsrConfig:
+        retired = {"backend", "model", "model_path", "device", "quantization", "language", "gpu_device"}
+        raw = {key: value for key, value in raw.items() if key not in retired}
+    if cls is StreamingConfig:
+        raw = {key: value for key, value in raw.items() if key not in {"chunk_ms", "overlap_ms", "length_ms"}}
+    known = set(cls.__dataclass_fields__)
     unknown = set(raw) - known
     if unknown:
         raise ValueError(f"unknown {name} settings: {', '.join(sorted(unknown))}")
@@ -168,22 +118,17 @@ def _section(data: dict, name: str, cls):
 
 def load_config(path: Path | None = None) -> Config:
     if path is None:
-        wispo_default = config_path()
-        # A first packaged launch uses the root-owned template until the user
-        # saves settings. Saving creates the writable per-user copy.
-        if not wispo_default.is_file() and runtime_data_root() is not None:
-            wispo_default = project_root() / "wispo.yaml"
-        if wispo_default.is_file():
-            path = wispo_default
-        else:
-            path = None
-    if path is None:
-        return Config()
+        path = config_path()
+        if not path.is_file():
+            return Config()
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise TypeError(f"{path} must contain a mapping")
+    audio = _section(data, "audio", AudioConfig)
+    if audio.sample_rate != 16000 or audio.channels != 1:
+        raise ValueError("TinyASR requires 16 kHz mono audio")
     return Config(
-        audio=_section(data, "audio", AudioConfig),
+        audio=audio,
         asr=_section(data, "asr", AsrConfig),
         streaming=_section(data, "streaming", StreamingConfig),
         vad=_section(data, "vad", VadConfig),
@@ -192,75 +137,15 @@ def load_config(path: Path | None = None) -> Config:
     )
 
 
-def save_user_settings(
-    path: Path,
-    model: str,
-    entries: tuple[DictionaryEntry, ...] | list[DictionaryEntry],
-    hotkey: tuple[str, ...] | list[str] | None = None,
-    audio_device: str | None = None,
-    vad_settings: dict | None = None,
-    threads: int | None = None,
-    device: str | None = None,
-    gpu_device: int | None = None,
-    language: str | None = None,
-    streaming_settings: dict | None = None,
-    tinyasr_language: str | None = None,
-    tinyasr_candidates: tuple[str, ...] | None = None,
-) -> None:
-    """Update the model, dictionary, hotkey, audio, and hardware settings in the YAML file.
-
-    PyYAML rewrites the mapping without comments. The desktop service
-    applies queued settings between recordings.
-    """
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not isinstance(data, dict):
-        raise TypeError(f"{path} must contain a mapping")
-    asr = data.get("asr") or {}
-    if not isinstance(asr, dict):
-        raise TypeError("asr must be a mapping")
-    spec = model_spec(model)
-    asr["backend"] = spec.backend
-    asr["model"] = model
-    if tinyasr_language is not None:
-        asr["tinyasr_language"] = tinyasr_language
-    if tinyasr_candidates is not None:
-        asr["tinyasr_candidates"] = list(tinyasr_candidates)
-    asr["model_path"] = str(spec.path_for_language(asr.get("tinyasr_language", "en")))
-    if threads is not None:
-        asr["threads"] = int(threads)
-    if device is not None:
-        asr["device"] = str(device)
-    if gpu_device is not None:
-        asr["gpu_device"] = int(gpu_device)
-    if language is not None:
-        asr["language"] = str(language)
-    data["asr"] = asr
-    data["dictionary"] = [
-        {"phrase": entry.phrase, "replacement": entry.replacement, "enabled": entry.enabled}
-        for entry in entries
-        if entry.phrase.strip()
-    ]
-    if hotkey is not None:
-        data["hotkey"] = {"keys": [str(key) for key in hotkey]}
-    if audio_device is not None:
-        audio = data.get("audio") or {}
-        if not isinstance(audio, dict):
-            audio = {}
-        audio["device"] = audio_device
-        data["audio"] = audio
-    if vad_settings is not None:
-        vad = data.get("vad") or {}
-        if not isinstance(vad, dict):
-            vad = {}
-        vad.update(vad_settings)
-        data["vad"] = vad
-    if streaming_settings is not None:
-        streaming = data.get("streaming") or {}
-        if not isinstance(streaming, dict):
-            streaming = {}
-        streaming.update(streaming_settings)
-        data["streaming"] = streaming
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+def save_user_settings(config: Config) -> None:
+    """Replace settings atomically with a private file, including the dictionary."""
+    path = config_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        temp = Path(work) / path.name
+        temp.write_text(yaml.safe_dump(asdict(config), sort_keys=False, allow_unicode=True), encoding="utf-8")
+        temp.chmod(0o600)
+        temp.replace(path)
 
 
 def _hotkey(data: dict) -> HotkeyConfig:

@@ -9,10 +9,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from wispo.paths import data_home
+
 # GNOME matches a running window to this file name. The dock icon and the
 # recording badge both use it.
-DESKTOP_ID = "com.wispo.Wispo.desktop"
-APP_ID = "com.wispo.Wispo"
+APP_ID = "com.wispo.ASR"
+DESKTOP_ID = f"{APP_ID}.desktop"
+SERVICE_NAME = "org.wispo.ASR.Service"
+SERVICE_PATH = "/" + SERVICE_NAME.replace(".", "/")
 ICON_SIZES = (512, 256, 128, 64, 48, 32, 16)
 
 
@@ -39,9 +43,9 @@ def install_icons(root: Path | str | None = None, icons_base: Path | None = None
     logo = find_logo_path(root)
     if not logo or not logo.is_file():
         return []
-    base = icons_base or (Path.home() / ".local" / "share" / "icons" / "hicolor")
+    base = icons_base or (data_home() / "icons" / "hicolor")
     installed: list[Path] = []
-    app_names = (APP_ID, "com.wispo.Settings")
+    app_names = (APP_ID, f"{APP_ID}.Settings")
 
     try:
         from PIL import Image
@@ -79,14 +83,18 @@ def desktop_entry_text(
     python: str,
     root: str,
     icon_name: str = APP_ID,
-    name: str = "Wispo",
+    name: str = "Wispo ASR",
     command: str | None = None,
 ) -> str:
-    command = command or f"{python} -m wispo.service"
+    if command is None:
+        executable = python.replace("%", "%%")
+        if any(char.isspace() for char in executable):
+            executable = f'"{executable}"'
+        command = f"{executable} -m wispo"
     return (
         "[Desktop Entry]\n"
         f"Name={name}\n"
-        "Comment=Hold Ctrl+Super to transcribe into the focused window\n"
+        "Comment=Hold the shortcut to dictate into the focused window\n"
         f"Exec={command}\n"
         f"Path={root}\n"
         f"Icon={icon_name}\n"
@@ -104,7 +112,7 @@ def install_desktop_entry(
     directory: Path | None = None,
     command: str | None = None,
 ) -> Path:
-    folder = directory or (Path.home() / ".local" / "share" / "applications")
+    folder = directory or (data_home() / "applications")
     folder.mkdir(parents=True, exist_ok=True)
     try:
         install_icons(root)
@@ -114,13 +122,24 @@ def install_desktop_entry(
     entry_text = desktop_entry_text(python, root, command=command)
     path.write_text(entry_text, encoding="utf-8")
 
-    # Clean up old desktop entry if named differently
-    previous = folder / "wispo.desktop"
-    if previous != path and previous.is_file():
-        try:
-            previous.unlink()
-        except OSError:
-            pass
-
     return path
 
+
+def autostart_path() -> Path:
+    from wispo.paths import config_dir
+
+    return config_dir().parent / "autostart" / DESKTOP_ID
+
+
+def set_autostart(enabled: bool) -> None:
+    import os
+    import sys
+    from wispo.config import project_root
+
+    path = autostart_path()
+    if not enabled:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    command = "/usr/bin/wispo-asr" if os.environ.get("WISPO_ASR_PACKAGED") else None
+    path.write_text(desktop_entry_text(sys.executable, str(project_root()), command=command), encoding="utf-8")

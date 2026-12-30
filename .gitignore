@@ -11,7 +11,7 @@ wheels/
 .pytest_cache/
 
 # whisper.cpp build and downloaded weights
-third_party/whisper.cpp/build-sycl/
+third_party/whisper.cpp/
 native/build/
 models/*.bin
 models/tinyasr/
@@ -25,3 +25,7 @@ models/tinyasr/
 *.log
 temptask.md
 implementation_plan.md
+dev-docs/
+
+# Local settings may contain personal dictionary entries.
+/wispo.yaml

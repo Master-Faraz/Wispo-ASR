@@ -291,7 +291,7 @@ wheels = [
 ]
 
 [[package]]
-name = "wispo"
+name = "wispo-asr"
 version = "0.2.0"
 source = { editable = "." }
 dependencies = [

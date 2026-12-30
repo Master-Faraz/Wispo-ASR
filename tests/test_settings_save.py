@@ -1,73 +1,33 @@
-from wispo.config import DictionaryEntry, load_config, save_user_settings
-from wispo.models import installed_models, model_names
+from wispo.config import (
+    AsrConfig,
+    AudioConfig,
+    Config,
+    DictionaryEntry,
+    HotkeyConfig,
+    StreamingConfig,
+    config_path,
+    load_config,
+    save_user_settings,
+)
 
 
-def test_save_updates_model_and_dictionary_and_keeps_audio(tmp_path):
-    path = tmp_path / "wispo.yaml"
-    path.write_text(
-        "audio:\n  sample_rate: 16000\n  device: auto\nasr:\n  model: tiny.en\n  model_path: models/ggml-tiny.en.bin\n",
-        encoding="utf-8",
+def test_save_private_settings_and_dictionary(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    original = tmp_path / "wispo/wispo.yaml"
+    original.parent.mkdir()
+    original.write_text("old settings")
+    config = Config(
+        audio=AudioConfig(device="pipewire"),
+        asr=AsrConfig(threads=2, tinyasr_language="auto", tinyasr_candidates=("hi", "es")),
+        hotkey=HotkeyConfig(("alt", "space")),
+        streaming=StreamingConfig(tinyasr_live=False, preview=True),
+        dictionary=(DictionaryEntry("sample", "नमस्ते"),),
     )
-    save_user_settings(
-        path,
-        "base.en",
-        [DictionaryEntry("github", "GitHub", True), DictionaryEntry("  ", "skip", True)],
-    )
-    config = load_config(path)
-    assert config.asr.model == "base.en"
-    assert config.asr.model_path == "models/ggml-base.en.bin"
-    assert config.audio.sample_rate == 16000
-    assert config.audio.device == "auto"
-    assert config.dictionary == (DictionaryEntry("github", "GitHub", True),)
-    assert config.hotkey.keys == ("ctrl", "super")
-
-
-def test_save_stores_the_shortcut(tmp_path):
-    path = tmp_path / "wispo.yaml"
-    path.write_text("asr:\n  model: base.en\n  model_path: models/ggml-base.en.bin\n", encoding="utf-8")
-    save_user_settings(path, "base.en", [], ("alt", "space"))
-    config = load_config(path)
-    assert config.hotkey.keys == ("alt", "space")
-
-
-def test_installed_models_are_the_files_on_disk():
-    names = [name for name, _size in installed_models()]
-    assert "base.en" in names
-    assert "medium.en" in model_names()
-    assert "large-v3-turbo" in model_names()
-    assert "large-v3-turbo-q5_0" in model_names()
-    assert "distil-small.en" in model_names()
-    assert "distil-medium.en" in model_names()
-    assert "distil-large-v3" in model_names()
-    assert "distil-large-v3.5" in model_names()
-
-
-def test_installed_models_use_packaged_data_directory(monkeypatch, tmp_path):
-    monkeypatch.setenv("WISPO_DATA_DIR", str(tmp_path))
-    model = tmp_path / "models" / "ggml-base.en.bin"
-    model.parent.mkdir()
-    model.write_bytes(b"model")
-
-    assert installed_models() == [("base.en", 5)]
-
-
-def test_save_hardware_and_streaming_settings(tmp_path):
-    path = tmp_path / "wispo.yaml"
-    path.write_text("asr:\n  model: base.en\n  model_path: models/ggml-base.en.bin\n", encoding="utf-8")
-    save_user_settings(
-        path=path,
-        model="base.en",
-        entries=[],
-        threads=8,
-        device="cpu",
-        gpu_device=1,
-        language="es",
-        streaming_settings={"chunk_ms": 500, "length_ms": 3000},
-    )
-    config = load_config(path)
-    assert config.asr.threads == 8
-    assert config.asr.device == "cpu"
-    assert config.asr.gpu_device == 1
-    assert config.asr.language == "es"
-    assert config.streaming.chunk_ms == 500
-    assert config.streaming.length_ms == 3000
+    save_user_settings(config)
+    assert load_config() == config
+    assert "नमस्ते" in config_path().read_text()
+    assert config_path().stat().st_mode & 0o777 == 0o600
+    assert original.read_text() == "old settings"
+    save_user_settings(Config())
+    assert load_config() == Config()
+    assert "नमस्ते" not in config_path().read_text()

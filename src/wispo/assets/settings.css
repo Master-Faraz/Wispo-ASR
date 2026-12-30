@@ -73,6 +73,7 @@ viewport {
 scrollbar,
 scrollbar trough,
 scrollbar slider {
+    margin: 0;
     background: transparent;
     border: none;
     min-width: 0;
@@ -911,3 +912,39 @@ button.dict-btn-del:hover,
     font-weight: 700;
 }
 
+
+window.speed-window {
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
+}
+
+.speed-content {
+    padding: 22px;
+}
+
+.speed-table {
+    background-color: var(--surface-content);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-panel);
+    padding: 16px 20px;
+    font-feature-settings: "tnum";
+}
+
+.speed-note {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.speed-best {
+    color: #ad9fff;
+    font-weight: 700;
+}
+
+.speed-table radio {
+    margin-right: 10px;
+}
+
+.speed-table radio:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+}

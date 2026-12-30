@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -e
+
+# System wrapper for the packaged application. Tarball installations use the
+# private offline-installed venv; Debian packages use distribution packages.
+# Application code and the TinyASR library stay under /opt.
+
+WISPO_ASR_HOME="/opt/wispo-asr"
+if [ ! -d "${WISPO_ASR_HOME}/src" ]; then
+    echo "Error: Wispo ASR is not installed at ${WISPO_ASR_HOME}." >&2
+    exit 1
+fi
+
+export WISPO_ASR_PACKAGED=1
+export PYTHONPATH="${WISPO_ASR_HOME}/src${PYTHONPATH:+:${PYTHONPATH}}"
+
+if [ -x "${WISPO_ASR_HOME}/venv/bin/python" ]; then
+    exec "${WISPO_ASR_HOME}/venv/bin/python" -m wispo "$@"
+fi
+
+exec python3 -m wispo "$@"

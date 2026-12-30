@@ -103,6 +103,11 @@ class TinyASREngine:
         if self.loaded:
             return
         vad = self.model_path.with_name(TINYASR_VAD)
+        if self.language == "auto":
+            available = self._candidates()
+            if not available:
+                raise FileNotFoundError("Download a recognition pack for the selected languages.")
+            self.model_path = self.model_path.with_name(language_file(available[0]))
         for path in (self.model_path, vad):
             if not path.is_file():
                 raise FileNotFoundError(f"Missing {path.name}. Download the TinyASR pack in Settings.")
@@ -141,15 +146,19 @@ class TinyASREngine:
         self._model = model
         self._active_path = path
 
+    def _candidates(self) -> list[str]:
+        available = installed_languages(self.model_path.parent)
+        if self.candidates:
+            return [code for code in available if code in self.candidates]
+        return available
+
     def _recognition_language(self, samples: np.ndarray) -> bytes | None:
         if self.language != "auto":
             self.last_language = self.language
             return self.language.encode()
         assert self._lib is not None and self._lid
         self.last_language = None
-        candidates = installed_languages(self.model_path.parent)
-        if self.candidates:
-            candidates = [code for code in candidates if code in self.candidates]
+        candidates = self._candidates()
         if not candidates:
             raise RuntimeError("Download a TinyASR language pack first")
         codes = ",".join(candidates).encode()

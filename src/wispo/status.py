@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import threading
 
-from jeepney import DBusAddress, HeaderFields, MessageType, new_error, new_method_return, new_signal
-
-from wispo.desktop import DESKTOP_ID
+from jeepney import (
+    DBusAddress,
+    HeaderFields,
+    MessageType,
+    new_error,
+    new_method_return,
+    new_signal,
+)
 from jeepney.bus_messages import message_bus
 from jeepney.io.blocking import open_dbus_connection
 
-_BUS_NAME = "org.wispo.Service"
+from wispo.desktop import DESKTOP_ID, SERVICE_NAME, SERVICE_PATH
+
 _ITEM_PATH = "/StatusNotifierItem"
 _MENU_PATH = "/Menu"
 _ITEM = "org.kde.StatusNotifierItem"
@@ -30,9 +36,9 @@ ICON_NAMES = {
     "processing": "system-run-symbolic",
 }
 TITLES = {
-    "idle": "Wispo",
-    "recording": "Wispo — listening",
-    "processing": "Wispo — writing",
+    "idle": "Wispo ASR",
+    "recording": "Wispo ASR — listening",
+    "processing": "Wispo ASR — writing",
 }
 
 
@@ -75,11 +81,11 @@ class StatusIcon:
         try:
             self._conn = open_dbus_connection(bus="SESSION")
             claimed = self._conn.send_and_get_reply(
-                message_bus.RequestName(_BUS_NAME, flags=4),
+                message_bus.RequestName(SERVICE_NAME, flags=4),
                 timeout=5,
             )
             if claimed.body[0] != 1:
-                self._error = RuntimeError("Wispo is already running")
+                self._error = RuntimeError("Wispo ASR is already running")
                 return
             self._register()
         except Exception as exc:
@@ -114,7 +120,7 @@ class StatusIcon:
         from jeepney import new_method_call
 
         self._conn.send_and_get_reply(
-            new_method_call(address, "RegisterStatusNotifierItem", "s", (_BUS_NAME,)),
+            new_method_call(address, "RegisterStatusNotifierItem", "s", (SERVICE_NAME,)),
             timeout=5,
         )
 
@@ -167,11 +173,11 @@ class StatusIcon:
         if member == "Introspect":
             self._reply(message, "s", (_INTROSPECT,))
             return
-        if path == "/org/wispo/Service" and member == "OpenSettings":
+        if path == SERVICE_PATH and member == "OpenSettings":
             self._reply(message)
             self._on_settings()
             return
-        if path == "/org/wispo/Service" and member == "Quit":
+        if path == SERVICE_PATH and member == "Quit":
             self._reply(message)
             self._on_quit()
             return
@@ -222,7 +228,7 @@ class StatusIcon:
             return {"Status": ("s", "normal"), "TextDirection": ("s", "ltr"), "Version": ("u", 3)}
         return {
             "Category": ("s", "ApplicationStatus"),
-            "Id": ("s", "wispo"),
+            "Id": ("s", "wispo-asr"),
             "Title": ("s", TITLES.get(_state, TITLES["idle"])),
             "Status": ("s", "Active"),
             "WindowId": ("i", 0),
@@ -289,7 +295,7 @@ _INTROSPECT = """<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introsp
     </method>
     <method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
   </interface>
-  <interface name="org.wispo.Service">
+  <interface name="org.wispo.ASR.Service">
     <method name="OpenSettings"/>
     <method name="Quit"/>
   </interface>

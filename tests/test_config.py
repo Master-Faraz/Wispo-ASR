@@ -1,24 +1,27 @@
-from wispo.config import config_path, load_config, project_root
-from wispo.models import model_spec
+import pytest
+
+from wispo.config import Config, config_path, load_config, project_root
+from wispo.paths import model_dir
 
 
-def test_repo_config_matches_selected_model():
-    config = load_config(project_root() / "wispo.yaml")
-    spec = model_spec(config.asr.model)
-    assert config.asr.backend == spec.backend
-    assert config.asr.model_path == str(spec.path_for_language(config.asr.tinyasr_language))
-    assert config.audio.sample_rate == 16000
-    assert config.audio.channels == 1
-    assert config.streaming.chunk_ms == 1000
-    assert config.asr.device == "auto"
+def test_clean_start_ignores_legacy_settings(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WISPO_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    (tmp_path / "wispo.yaml").write_text("asr: {threads: 8}")
+    assert load_config() == Config() == load_config(project_root() / "wispo.example.yaml")
+    assert config_path() == tmp_path / "config/wispo-asr/wispo.yaml"
+    assert not config_path().exists()
+    assert model_dir() == tmp_path / "data/wispo-asr/models/tinyasr"
 
 
-def test_packaged_data_directory_uses_a_writable_settings_copy(monkeypatch, tmp_path):
-    data_dir = tmp_path / "wispo-data"
-    monkeypatch.setenv("WISPO_DATA_DIR", str(data_dir))
-
-    target = config_path(create=True)
-
-    assert target == data_dir / "wispo.yaml"
-    assert target.is_file()
-    assert load_config() == load_config(project_root() / "wispo.yaml")
+@pytest.mark.parametrize("invalid", [
+    "asr: {tinyasr_language: unknown}", "asr: {tinyasr_candidates: [bad]}",
+    "asr: {threads: 0}", "audio: {sample_rate: 8000}", "asr: {typo: true}",
+])
+def test_invalid_configuration(tmp_path, invalid):
+    path = tmp_path / "config.yaml"
+    path.write_text(invalid)
+    with pytest.raises(ValueError):
+        load_config(path)

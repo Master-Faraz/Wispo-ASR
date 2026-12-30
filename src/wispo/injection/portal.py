@@ -21,6 +21,7 @@ from jeepney.bus_messages import MatchRule, message_bus
 from jeepney.io.blocking import open_dbus_connection
 
 from wispo.injection.base import TextInjector
+from wispo.paths import state_dir
 from wispo.injection.clipboard import ClipboardError, paste_text
 from wispo.injection.keymap import KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_V, key_events, needs_paste
 
@@ -34,12 +35,6 @@ _RESPONSE = {1: "input permission was cancelled", 2: "input permission dialog cl
 
 class PortalError(RuntimeError):
     pass
-
-
-def _state_dir() -> Path:
-    root = Path.home() / ".local" / "state" / "wispo"
-    root.mkdir(parents=True, exist_ok=True)
-    return root
 
 
 def _vardict(results) -> dict:
@@ -56,7 +51,7 @@ def _vardict(results) -> dict:
 
 class PortalKeyboard(TextInjector):
     def __init__(self, token_path: Path | None = None, key_gap_s: float = 0.002) -> None:
-        self.token_path = token_path or (_state_dir() / "portal-restore-token")
+        self.token_path = token_path or (state_dir() / "portal-restore-token")
         # A press and its release in the same instant is dropped by some text
         # fields. The gap is between keys, not a new process per utterance.
         self.key_gap_s = key_gap_s

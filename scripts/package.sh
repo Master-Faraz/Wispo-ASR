@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # ==============================================================================
-# Wispo Automated Multi-Format Packaging Pipeline
+# Wispo ASR Automated Multi-Format Packaging Pipeline
 # Builds:
-#   1. wispo-{VERSION}-linux-x86_64.tar.gz (offline x86_64 Linux bundle)
-#   2. wispo_{VERSION}_amd64.deb (Debian / Ubuntu native package)
+#   1. wispo-asr-{VERSION}-linux-x86_64.tar.gz (offline x86_64 Linux bundle)
+#   2. wispo-asr_{VERSION}_amd64.deb (Debian / Ubuntu native package)
 #   3. SHA256SUMS (Cryptographic verification checksums)
 # ==============================================================================
 
@@ -21,42 +21,17 @@ if [ -z "${VERSION}" ]; then
 fi
 
 echo "======================================================================"
-echo "  Building Wispo Release Packages: v${VERSION}"
+echo "  Building Wispo ASR Release Packages: v${VERSION}"
 echo "======================================================================"
-
-# 2. Build and validate the native runtime. The wrapper alone is not enough:
-# it dynamically links whisper.cpp and the ggml backend libraries.
-if [ ! -f "native/build/libwispo_asr.so" ]; then
-    echo "==> Native library libwispo_asr.so not found. Building it..."
-    bash scripts/build_sycl.sh
-fi
-
-if [ ! -f "native/build/libwispo_asr.so" ]; then
-    echo "Error: native/build/libwispo_asr.so was not produced." >&2
-    exit 1
-fi
 
 if [ ! -f native/build/libtinyasr.so ] || [ ! -f native/build/TinyASR-LICENSE ] || [ scripts/build_tinyasr.sh -nt native/build/libtinyasr.so ]; then
     bash scripts/build_tinyasr.sh
 fi
 
-WHISPER_LIBRARY="$(find third_party/whisper.cpp/build-sycl -type f -name 'libwhisper.so*' -print -quit)"
-if [ -z "${WHISPER_LIBRARY}" ]; then
-    echo "Error: whisper.cpp shared libraries were not found under build-sycl." >&2
-    exit 1
-fi
-WHISPER_RUNTIME_DIR="$(dirname "${WHISPER_LIBRARY}")"
-if ! compgen -G "${WHISPER_RUNTIME_DIR}/libggml*.so*" > /dev/null; then
-    echo "Error: ggml shared libraries were not found in ${WHISPER_RUNTIME_DIR}." >&2
-    exit 1
-fi
-
 copy_native_runtime() {
     local destination="$1"
-    mkdir -p "${destination}/build" "${destination}/lib"
-    cp -a native/build/libwispo_asr.so native/build/libtinyasr.so native/build/TinyASR-LICENSE "${destination}/build/"
-    cp -a "${WHISPER_RUNTIME_DIR}"/libwhisper.so* "${destination}/lib/"
-    cp -a "${WHISPER_RUNTIME_DIR}"/libggml*.so* "${destination}/lib/"
+    mkdir -p "${destination}/build"
+    cp -a native/build/libtinyasr.so native/build/TinyASR-LICENSE "${destination}/build/"
 }
 
 build_tarball_wheelhouse() {
@@ -71,7 +46,7 @@ build_tarball_wheelhouse() {
 
     # Resolve only the exact runtime versions declared above. This download is
     # a release-build concern; the end-user installer remains fully offline.
-    UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/wispo-uv-cache}" \
+    UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/wispo-asr-uv-cache}" \
         uv tool run --isolated --from pip pip download \
         --disable-pip-version-check \
         --only-binary=:all: \
@@ -97,7 +72,7 @@ build_tarball_wheelhouse() {
 DIST_DIR="${ROOT_DIR}/dist"
 mkdir -p "${DIST_DIR}"
 
-STAGING_BASE="/tmp/wispo-build-staging-$$"
+STAGING_BASE="$(mktemp -d)"
 mkdir -p "${STAGING_BASE}"
 
 trap 'rm -rf "${STAGING_BASE}"' EXIT
@@ -106,9 +81,9 @@ trap 'rm -rf "${STAGING_BASE}"' EXIT
 # BUILD 1: x86_64 Linux Tarball (.tar.gz)
 # ==============================================================================
 echo ""
-echo "==> [1/2] Assembling Linux Tarball (wispo-${VERSION}-linux-x86_64.tar.gz)..."
+echo "==> [1/2] Assembling Linux Tarball (wispo-asr-${VERSION}-linux-x86_64.tar.gz)..."
 
-TAR_STAGE="${STAGING_BASE}/wispo"
+TAR_STAGE="${STAGING_BASE}/wispo-asr"
 mkdir -p "${TAR_STAGE}"
 mkdir -p "${TAR_STAGE}/native"
 mkdir -p "${TAR_STAGE}/packaging"
@@ -116,7 +91,7 @@ mkdir -p "${TAR_STAGE}/packaging"
 # Copy essential files
 cp -r src "${TAR_STAGE}/"
 cp pyproject.toml "${TAR_STAGE}/"
-cp wispo.yaml "${TAR_STAGE}/" 2>/dev/null || true
+cp wispo.example.yaml "${TAR_STAGE}/"
 cp README.md "${TAR_STAGE}/" 2>/dev/null || true
 cp LICENSE "${TAR_STAGE}/" 2>/dev/null || true
 cp -r packaging/* "${TAR_STAGE}/packaging/"
@@ -125,8 +100,6 @@ cp -r packaging/* "${TAR_STAGE}/packaging/"
 build_tarball_wheelhouse "${TAR_STAGE}/wheels" > "${TAR_STAGE}/runtime-python.env"
 cp packaging/tarball/requirements-runtime.txt "${TAR_STAGE}/requirements-runtime.txt"
 
-# Copy the wrapper and its whisper.cpp/ggml runtime closure. oneAPI runtime
-# libraries remain an explicit host prerequisite and are checked at startup.
 copy_native_runtime "${TAR_STAGE}/native"
 
 # Put top-level install and uninstall scripts at root of tarball
@@ -143,8 +116,8 @@ find "${TAR_STAGE}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null ||
 find "${TAR_STAGE}" -name "*.pyc" -delete 2>/dev/null || true
 
 # Compress tarball
-TAR_FILE="${DIST_DIR}/wispo-${VERSION}-linux-x86_64.tar.gz"
-tar -czvf "${TAR_FILE}" -C "${STAGING_BASE}" wispo > /dev/null
+TAR_FILE="${DIST_DIR}/wispo-asr-${VERSION}-linux-x86_64.tar.gz"
+tar -czvf "${TAR_FILE}" -C "${STAGING_BASE}" wispo-asr > /dev/null
 
 echo "    -> Created: ${TAR_FILE} ($(du -sh "${TAR_FILE}" | cut -f1))"
 
@@ -152,37 +125,36 @@ echo "    -> Created: ${TAR_FILE} ($(du -sh "${TAR_FILE}" | cut -f1))"
 # BUILD 2: Debian Package (.deb)
 # ==============================================================================
 echo ""
-echo "==> [2/2] Assembling Debian Package (wispo_${VERSION}_amd64.deb)..."
+echo "==> [2/2] Assembling Debian Package (wispo-asr_${VERSION}_amd64.deb)..."
 
 DEB_STAGE="${STAGING_BASE}/deb"
 mkdir -p "${DEB_STAGE}/DEBIAN"
-mkdir -p "${DEB_STAGE}/opt/wispo"
-mkdir -p "${DEB_STAGE}/opt/wispo/native"
+mkdir -p "${DEB_STAGE}/opt/wispo-asr"
+mkdir -p "${DEB_STAGE}/opt/wispo-asr/native"
 mkdir -p "${DEB_STAGE}/usr/bin"
 mkdir -p "${DEB_STAGE}/usr/share/applications"
 
-# Copy payload to /opt/wispo
-cp -r src "${DEB_STAGE}/opt/wispo/"
-cp pyproject.toml "${DEB_STAGE}/opt/wispo/"
-cp wispo.yaml "${DEB_STAGE}/opt/wispo/" 2>/dev/null || true
-cp README.md "${DEB_STAGE}/opt/wispo/" 2>/dev/null || true
-cp LICENSE "${DEB_STAGE}/opt/wispo/" 2>/dev/null || true
+# Copy payload to /opt/wispo-asr
+cp -r src "${DEB_STAGE}/opt/wispo-asr/"
+cp pyproject.toml "${DEB_STAGE}/opt/wispo-asr/"
+cp wispo.example.yaml "${DEB_STAGE}/opt/wispo-asr/"
+cp README.md "${DEB_STAGE}/opt/wispo-asr/" 2>/dev/null || true
+cp LICENSE "${DEB_STAGE}/opt/wispo-asr/" 2>/dev/null || true
 
-copy_native_runtime "${DEB_STAGE}/opt/wispo/native"
+copy_native_runtime "${DEB_STAGE}/opt/wispo-asr/native"
 
-# Copy wrapper to /usr/bin/wispo
-cp packaging/bin/wispo "${DEB_STAGE}/usr/bin/wispo"
-chmod 755 "${DEB_STAGE}/usr/bin/wispo"
+# Copy wrapper to /usr/bin/wispo-asr
+cp packaging/bin/wispo-asr "${DEB_STAGE}/usr/bin/wispo-asr"
+chmod 755 "${DEB_STAGE}/usr/bin/wispo-asr"
 
 # Copy desktop launcher
-cp packaging/com.wispo.Wispo.desktop "${DEB_STAGE}/usr/share/applications/com.wispo.Wispo.desktop"
-chmod 644 "${DEB_STAGE}/usr/share/applications/com.wispo.Wispo.desktop"
+cp packaging/com.wispo.ASR.desktop "${DEB_STAGE}/usr/share/applications/com.wispo.ASR.desktop"
+chmod 644 "${DEB_STAGE}/usr/share/applications/com.wispo.ASR.desktop"
 
 # Copy Debian control and lifecycle scripts
 sed "s/^Version: .*/Version: ${VERSION}/" packaging/deb/control > "${DEB_STAGE}/DEBIAN/control"
 cp packaging/deb/postinst "${DEB_STAGE}/DEBIAN/postinst"
-cp packaging/deb/prerm "${DEB_STAGE}/DEBIAN/prerm"
-chmod 755 "${DEB_STAGE}/DEBIAN/postinst" "${DEB_STAGE}/DEBIAN/prerm"
+chmod 755 "${DEB_STAGE}/DEBIAN/postinst"
 
 # Pre-generate multi-resolution icons into package
 python3 -c "
@@ -196,8 +168,8 @@ if logo.is_file():
             out_dir = Path('${DEB_STAGE}/usr/share/icons/hicolor') / f'{sz}x{sz}/apps'
             out_dir.mkdir(parents=True, exist_ok=True)
             resized = im.resize((sz, sz), Image.Resampling.LANCZOS)
-            resized.save(out_dir / 'com.wispo.Wispo.png')
-            resized.save(out_dir / 'com.wispo.Settings.png')
+            resized.save(out_dir / 'com.wispo.ASR.png')
+            resized.save(out_dir / 'com.wispo.ASR.Settings.png')
 " 2>/dev/null || true
 
 # Purge any bytecode caches
@@ -205,7 +177,7 @@ find "${DEB_STAGE}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null ||
 find "${DEB_STAGE}" -name "*.pyc" -delete 2>/dev/null || true
 
 # Build debian archive
-DEB_FILE="${DIST_DIR}/wispo_${VERSION}_amd64.deb"
+DEB_FILE="${DIST_DIR}/wispo-asr_${VERSION}_amd64.deb"
 dpkg-deb --build --root-owner-group "${DEB_STAGE}" "${DEB_FILE}" > /dev/null
 
 echo "    -> Created: ${DEB_FILE} ($(du -sh "${DEB_FILE}" | cut -f1))"

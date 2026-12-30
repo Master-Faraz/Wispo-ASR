@@ -2,7 +2,6 @@ import gzip
 import hashlib
 import io
 import threading
-from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -11,97 +10,77 @@ import pytest
 
 from wispo import models
 from wispo.application import TranscriptionApp
-from wispo.asr.device import DeviceInfo
 from wispo.asr.factory import create_engine
+from wispo.asr.packs import LANGUAGES, PACK_FILES
 from wispo.asr.tinyasr import TinyASREngine, library_path
-from wispo.asr.whisper_cpp import WhisperCppEngine
 from wispo.audio.sources import MicTarget
-from wispo.cli import read_wav
-from wispo.config import AsrConfig, Config, load_config, project_root, save_user_settings
-from wispo.models import TINYASR_MODEL, TINYASR_VAD, download_model, installed_models, model_path
+from wispo.cli import benchmark_main, read_wav
+from wispo.config import AsrConfig, Config, load_config, save_user_settings
+from wispo.models import TINYASR_VAD, download_model
+from wispo.paths import model_dir
+from wispo.thread_benchmark import SAMPLE_WAV
 
 
-def tiny_config(**kwargs):
-    return Config(asr=AsrConfig(
-        backend="tinyasr", model=TINYASR_MODEL, model_path=str(model_path(TINYASR_MODEL)), **kwargs
-    ))
+@pytest.fixture
+def empty_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
 
 
-@pytest.mark.parametrize("preference", ["auto", "sycl", "cpu"])
-@pytest.mark.parametrize("whisper", ["small.en", "distil-small.en"])
-def test_switch_keeps_whisper_preferences(tmp_path, preference, whisper):
-    path = tmp_path / "wispo.yaml"
-    path.write_text(f"asr:\n  device: {preference}\n  gpu_device: 1\n  language: fr\n")
-    save_user_settings(path, TINYASR_MODEL, [])
-    cfg = load_config(path)
-    assert cfg.asr.model_path == "models/tinyasr/en-ru-uk.tzf"
-    assert cfg.asr.effective_quantization == "int4"
-    with patch("wispo.asr.device._cached_gpu_name", side_effect=AssertionError("GPU probe")):
-        engine, device = create_engine(cfg, DeviceInfo("sycl", "Arc", True))
+def test_cpu_only_startup_without_models(empty_storage):
+    engine = create_engine(Config())
     assert isinstance(engine, TinyASREngine)
-    assert device.backend == "cpu"
-    assert cfg.asr.device == preference
-    save_user_settings(path, whisper, [])
-    cfg = load_config(path)
-    assert cfg.asr.model_path == f"models/ggml-{whisper}.bin"
-    assert cfg.asr.effective_quantization == "fp16"
-    with patch("wispo.asr.device._cached_gpu_name", return_value="Arc"):
-        engine, device = create_engine(cfg)
-    assert isinstance(engine, WhisperCppEngine)
-    assert engine.use_gpu == device.use_gpu == (preference != "cpu")
-    assert engine.language == "fr" and engine.gpu_device == 1
+    assert "CPU" in engine.system_info()
+    with pytest.raises(FileNotFoundError, match="en-ru-uk"):
+        engine.start()
+    assert not engine.loaded
 
 
-def test_download_verifies_decompresses_and_requires_both_files(monkeypatch, tmp_path):
-    pack = model_path(TINYASR_MODEL, tmp_path)
+def test_download_verifies_decompresses_and_requires_both_files(monkeypatch, empty_storage):
+    pack = create_engine(Config()).model_path
     vad = pack.with_name(TINYASR_VAD)
     files = {pack.name: gzip.compress(b"model"), vad.name: gzip.compress(b"silero")}
-    monkeypatch.setattr(models, "_TINYASR_FILES", {
+    monkeypatch.setattr(models, "PACK_FILES", {
         name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in files.items()
     })
     progress = Mock()
     with patch("urllib.request.urlopen", side_effect=[io.BytesIO(data) for data in files.values()]):
-        assert download_model(TINYASR_MODEL, tmp_path, progress) == pack
+        assert download_model(progress=progress) == pack
     size = sum(map(len, files.values()))
     assert progress.call_args.args == (size, size)
     assert pack.read_bytes() == b"model"
     assert vad.read_bytes() == b"silero"
-    assert installed_models(tmp_path) == [(TINYASR_MODEL, 11)]
+    assert models.language_installed("en")
     vad.unlink()
-    assert installed_models(tmp_path) == []
+    assert not models.language_installed("en")
     with patch("urllib.request.urlopen", return_value=io.BytesIO(b"corrupt")):
         with pytest.raises(RuntimeError, match="Checksum"):
-            download_model(TINYASR_MODEL, tmp_path)
+            download_model()
     assert list(pack.parent.iterdir()) == [pack]
     with patch("urllib.request.urlopen", return_value=io.BytesIO(files[vad.name])) as get:
-        download_model(TINYASR_MODEL, tmp_path)
+        download_model()
     get.assert_called_once()
     assert vad.read_bytes() == b"silero"
 
 
-def test_cancelled_download_never_publishes_partial_file(tmp_path):
+def test_cancelled_download_never_publishes_partial_file(empty_storage):
     cancel = threading.Event()
     with patch("urllib.request.urlopen", return_value=io.BytesIO(b"data")):
         with pytest.raises(InterruptedError):
-            download_model(TINYASR_MODEL, tmp_path, lambda *_: cancel.set(), cancel)
-    assert not list(model_path(TINYASR_MODEL, tmp_path).parent.iterdir())
+            download_model("en", lambda *_: cancel.set(), cancel)
+    assert not list(create_engine(Config()).model_path.parent.iterdir())
 
 
-def test_failed_reload_restores_previous_engine(tmp_path):
+def test_failed_reload_keeps_previous_engine(empty_storage):
     with patch("wispo.application.resolve_mic", return_value=MicTarget("default", None, "Test")), \
             patch("wispo.application.AudioCapture"):
-        app = TranscriptionApp(Config(asr=AsrConfig(device="cpu")))
+        app = TranscriptionApp(Config())
     old = app.engine
-    old.start = Mock()
-    old.warmup = Mock()
-    old._loaded = True
-    cfg = tiny_config(device="sycl")
-    missing = replace(cfg, asr=replace(cfg.asr, model_path=str(tmp_path / "missing.tzf")))
+    old.close = Mock()
     with pytest.raises(FileNotFoundError):
-        app.reload_model(missing)
-    assert app.engine is old and app.config.asr.backend == "whisper_cpp"
-    old.start.assert_called_once()
-    old.warmup.assert_called_once()
+        app.reload_model(Config(asr=AsrConfig(tinyasr_language="hi")))
+    assert app.engine is old and app.config == Config()
+    old.close.assert_not_called()
 
 
 def test_stream_revises_partial_without_repeating_committed_words():
@@ -114,15 +93,27 @@ def test_stream_revises_partial_without_repeating_committed_words():
     assert engine.committed == engine.partial == ""
 
 
+def test_benchmark_requires_explicit_audio(capsys):
+    with pytest.raises(SystemExit) as error:
+        benchmark_main([])
+    assert error.value.code == 2
+    assert "--wav" in capsys.readouterr().err
+
+
+@pytest.fixture
+def english_audio():
+    audio = read_wav(SAMPLE_WAV)
+    if not library_path().is_file() or not models.language_installed("en"):
+        pytest.skip("Requires libtinyasr.so, the base pack and Silero VAD")
+    return audio
+
+
 @pytest.mark.parametrize("live", [False, True])
-def test_native_recording_paths_when_installed(live):
-    wav = project_root() / "third_party/whisper.cpp/samples/jfk.wav"
-    if not library_path().is_file() or TINYASR_MODEL not in dict(installed_models()) or not wav.is_file():
-        pytest.skip("Requires local TinyASR library, English pack and sample WAV")
-    audio = read_wav(wav)
+def test_native_recording_paths_when_installed(live, english_audio):
+    audio = english_audio
     with patch("wispo.application.resolve_mic", return_value=MicTarget("default", None, "Test")), \
             patch("wispo.application.AudioCapture"):
-        app = TranscriptionApp(tiny_config(device="sycl"))
+        app = TranscriptionApp(Config())
     try:
         for sample in (audio, np.zeros(16000, dtype=np.float32)):
             app.start_recording()
@@ -134,8 +125,8 @@ def test_native_recording_paths_when_installed(live):
             assert app.engine.loaded
             if sample is audio:
                 assert any(events) == live
-                assert text.lower().count("americans") == 1
-                assert text.lower().endswith("your country.")
+                assert text.lower().count("library") == 1
+                assert text.lower().rstrip(".").endswith("market together")
             else:
                 assert text == ""
     finally:
@@ -143,83 +134,101 @@ def test_native_recording_paths_when_installed(live):
     assert not app.engine.loaded
 
 
-def test_hardware_controls_follow_selection_and_remember_gpu():
-    from wispo.settings import SettingsApp
-
-    settings = Mock()
-    settings._hw_device_rows = {name: Mock() for name in ("sycl", "auto", "cpu")}
-    settings._hw_device_radio_imgs = {name: Mock() for name in settings._hw_device_rows}
-    settings._hardware_device = "sycl"
-    settings._selected_model_name = TINYASR_MODEL
-    SettingsApp._sync_backend_controls(settings)
-    settings._hw_device_rows["cpu"].add_css_class.assert_called_with("mic-device-selected")
-    settings._hw_device_rows["sycl"].set_sensitive.assert_called_with(False)
-    settings._hw_gpu_box.set_sensitive.assert_called_with(False)
-    SettingsApp._select_hw_device(settings, "cpu")
-    assert settings._hardware_device == "sycl"
-
-    settings._selected_model_name = "distil-small.en"
-    SettingsApp._sync_backend_controls(settings)
-    settings._hw_device_rows["sycl"].set_sensitive.assert_called_with(True)
-    settings._hw_device_rows["sycl"].add_css_class.assert_called_with("mic-device-selected")
-    settings._hw_gpu_box.set_sensitive.assert_called_with(True)
+def test_long_full_recording_drains_tail_and_reuses_model(english_audio):
+    silence = np.zeros(16000, dtype=np.float32)
+    blocks = [english_audio, silence] * 6
+    with patch("wispo.application.AudioCapture"), patch("wispo.application.resolve_mic"):
+        app = TranscriptionApp(Config())
+    try:
+        app.start_recording()
+        app.capture.read.side_effect = blocks[:-2]
+        app.capture.drain.side_effect = [[] for _ in blocks[:-2]] + [blocks[-2:]]
+        for _ in blocks[:-2]:
+            assert app.read_once(force_speech=True, transcribe=False) is None
+        assert app.stop_recording().lower().count("library") == 6
+        assert app.engine.loaded
+    finally:
+        app.engine.close()
 
 
-def test_language_settings_roundtrip_independent_of_whisper(tmp_path):
-    path = tmp_path / "wispo.yaml"
-    path.write_text("asr:\n  language: fr\n  device: sycl\n")
-    save_user_settings(path, TINYASR_MODEL, [], tinyasr_language="hi",
-                       streaming_settings={"tinyasr_live": False, "preview": True})
-    cfg = load_config(path)
-    assert cfg.asr.model_path == "models/tinyasr/hi-mr-ur.tzf"
-    assert not cfg.streaming.tinyasr_live and cfg.streaming.preview
-    save_user_settings(path, "distil-small.en", [])
-    cfg = load_config(path)
-    assert cfg.asr.language == "fr" and cfg.asr.device == "sycl"
-    assert cfg.asr.tinyasr_language == "hi"
-    save_user_settings(path, TINYASR_MODEL, [], tinyasr_language="auto", tinyasr_candidates=("en", "hi"))
-    engine, device = create_engine(load_config(path))
-    assert engine.model_path.name == "en-ru-uk.tzf"
-    assert engine.language == "auto" and engine.candidates == ("en", "hi")
-    assert device.backend == "cpu"
-
-
-def test_shared_language_download_and_detection_candidates(tmp_path, monkeypatch):
+def test_shared_language_download_and_detection_candidates(empty_storage, monkeypatch):
     from wispo.asr.tinyasr import installed_languages
 
-    pack = model_path(TINYASR_MODEL, tmp_path).with_name("hi-mr-ur.tzf")
+    pack = create_engine(Config()).model_path.with_name("hi-mr-ur.tzf")
     pack.parent.mkdir(parents=True)
     pack.with_name(TINYASR_VAD).write_bytes(b"vad")
     data = gzip.compress(b"pack")
-    monkeypatch.setitem(models._TINYASR_FILES, pack.name, (len(data), hashlib.sha256(data).hexdigest()))
+    monkeypatch.setitem(models.PACK_FILES, pack.name, (len(data), hashlib.sha256(data).hexdigest()))
     with patch("urllib.request.urlopen", return_value=io.BytesIO(data)) as get:
-        assert download_model(TINYASR_MODEL, tmp_path, language="hi") == pack
-        assert download_model(TINYASR_MODEL, tmp_path, language="ur") == pack
+        assert download_model(language="hi") == pack
+        assert download_model(language="ur") == pack
     get.assert_called_once()
-    assert models.language_installed("hi-Deva", tmp_path)
-    assert not models.language_installed("auto", tmp_path)
+    assert models.language_installed("hi-Deva")
+    assert not models.language_installed("auto")
     assert set(installed_languages(pack.parent)) == {"hi", "mr", "ur"}
 
 
-def test_auto_detection_short_recordings_and_leading_silence():
-    wav = project_root() / "third_party/whisper.cpp/samples/jfk.wav"
-    if not (library_path().is_file() and models.language_installed("en")
-            and models.language_installed("auto") and wav.is_file()):
-        pytest.skip("Requires TinyASR, TinyLID, English and the sample WAV")
-    engine = TinyASREngine(model_path(TINYASR_MODEL), 4, language="auto", candidates=("en", "es"))
-    audio = read_wav(wav)
+def test_auto_detection_short_recordings_and_leading_silence(english_audio):
+    if not models.language_installed("auto"):
+        pytest.skip("Requires TinyLID")
+    engine = TinyASREngine(create_engine(Config()).model_path, 4, language="auto", candidates=("en", "es"))
+    audio = english_audio
     silence = np.zeros(16000, dtype=np.float32)
     try:
         engine.transcribe_chunk(silence)
         assert engine.finish_stream() == ""
-        engine.transcribe_chunk(audio[:40000])
+        # The second sentence fits below the three-second detection threshold.
+        engine.transcribe_chunk(audio[48000:88000])
         assert engine.finish_stream()
         assert engine.last_language == "en"
         for _ in range(10):
             assert not engine.transcribe_chunk(silence)
         for i in range(0, audio.size, 480):
             engine.transcribe_chunk(audio[i:i + 480])
-        assert engine.finish_stream().lower().count("americans") == 1
+        assert engine.finish_stream().lower().count("library") == 1
         assert engine.last_language == "en"
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize("code", LANGUAGES)
+def test_each_language_selects_its_catalog_pack(code, empty_storage):
+    _, filename = LANGUAGES[code]
+    assert filename in PACK_FILES
+    save_user_settings(Config(asr=AsrConfig(tinyasr_language=code)))
+    engine = create_engine(load_config())
+    assert engine.language == code
+    assert engine.model_path == model_dir() / filename
+
+
+def test_detection_can_start_without_an_english_pack(empty_storage):
+    folder = model_dir()
+    folder.mkdir(parents=True)
+    for filename in ("fr-de.tzf", "hi-mr-ur.tzf", models.TINYASR_LID, TINYASR_VAD):
+        (folder / filename).write_bytes(b"fixture")
+    engine = create_engine(Config(asr=AsrConfig(tinyasr_language="auto", tinyasr_candidates=("hi",))))
+    engine.lib_path = folder / "fr-de.tzf"
+    with patch("wispo.asr.tinyasr._bind") as bind:
+        bind.return_value.tinylid_set_vad.return_value = 0
+        engine.start()
+        assert engine.model_path == folder / "hi-mr-ur.tzf"
+        assert engine._candidates() == ["hi"]
+        engine.close()
+
+
+def test_only_detector_installed_requests_recognition_pack(empty_storage):
+    model_dir().mkdir(parents=True)
+    (model_dir() / models.TINYASR_LID).write_bytes(b"detector")
+    engine = create_engine(Config(asr=AsrConfig(tinyasr_language="auto")))
+    with pytest.raises(FileNotFoundError, match="recognition pack"):
+        engine.start()
+
+
+def test_download_offline_reuse(empty_storage):
+    model_dir().mkdir(parents=True)
+    for name in ("zh.tzf", TINYASR_VAD):
+        (model_dir() / name).write_bytes(b"cached")
+    with patch("urllib.request.urlopen", side_effect=AssertionError("network access")):
+        assert download_model("zh-Hant") == model_dir() / "zh.tzf"
+        assert models.language_installed("zh-Hans")
+        assert models.language_download_size("zh-Hant") == 0

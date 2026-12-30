@@ -1,7 +1,7 @@
 [project]
-name = "wispo"
+name = "wispo-asr"
 version = "0.2.0"
-description = "Wispo - Local offline speech transcription"
+description = "Wispo ASR - Local offline speech transcription"
 readme = "README.md"
 authors = [
     { name = "Faraz Ali", email = "farazali9028@gmail.com" }
@@ -16,7 +16,10 @@ dependencies = [
 ]
 
 [project.scripts]
-wispo = "wispo.cli:main"
+wispo-asr = "wispo.cli:main"
+
+[tool.uv.build-backend]
+module-name = "wispo"
 
 [dependency-groups]
 dev = ["pytest"]

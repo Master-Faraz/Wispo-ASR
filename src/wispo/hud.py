@@ -124,7 +124,7 @@ class FloatingPillHUD:
         self._window.set_focusable(False)
         self._window.set_can_focus(False)
         self._window.set_focus_on_click(False)
-        self._window.set_title("Wispo HUD")
+        self._window.set_title("Wispo ASR HUD")
 
         # Get screen height for vertical positioning above the dock
         monitor_h = 900
@@ -217,7 +217,7 @@ class FloatingPillHUD:
                 self._preview = text[-160:]
 
     def start_processing(self) -> None:
-        """Call when hotkey is released and Whisper is transcribing."""
+        """Call when hotkey is released and TinyASR is transcribing."""
         with self._lock:
             self._preview = ""
             self._state = "processing"

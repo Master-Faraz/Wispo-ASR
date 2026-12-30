@@ -3,7 +3,7 @@
 Matching is case-insensitive and stops at word boundaries, so "git" does not
 change "github". A longer phrase is preferred over a shorter one that starts
 at the same word. Punctuation after a phrase is left in place. The work runs
-once, after Whisper has finished, not on each partial line.
+once, after recognition finishes, not on each partial line.
 """
 
 from __future__ import annotations

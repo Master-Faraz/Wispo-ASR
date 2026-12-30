@@ -11,27 +11,26 @@ from __future__ import annotations
 import html
 import math
 import os
-import queue
 import subprocess
 import sys
 import threading
-import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
-from wispo.asr.device import select_device
 from wispo.asr.packs import LANGUAGES
-from wispo.asr.tinyasr import installed_languages, library_path as tinyasr_library_path
+from wispo.asr.tinyasr import installed_languages
+from wispo.asr.tinyasr import library_path as tinyasr_library_path
 from wispo.audio.capture import AudioCapture
 from wispo.audio.sources import _node_name, parse_wpctl_sources, resolve_mic
-from wispo.config import DictionaryEntry, config_path, load_config, save_user_settings
+from wispo.config import DictionaryEntry, HotkeyConfig, load_config, save_user_settings
+from wispo.desktop import APP_ID, autostart_path, set_autostart
 from wispo.hotkey.linux import capture_chord, format_chord
-from wispo.models import (
-    CATALOG, DEFAULT_MODEL, TINYASR_MODEL, download_model, installed_models,
-    language_download_size, language_installed, model_path,
-)
+from wispo.models import download_model, language_download_size, language_installed
+from wispo.paths import model_dir
 from wispo.processing.dictionary import DictionaryProcessor
+
 
 # Helper to escape any text for Pango markup
 def pango_esc(text: str) -> str:
@@ -47,171 +46,6 @@ def _format_bytes(bytes_count: int) -> str:
         return f"{bytes_count / 1024:.0f} KB"
     return f"{bytes_count} B"
 
-
-# Rich metadata verified from whisper.cpp and distil-whisper official benchmarks
-MODEL_METADATA: dict[str, dict] = {
-    TINYASR_MODEL: {
-        "title": "TinyASR",
-        "subtitle": "Telegram TinyASR · Language packs in Hardware",
-        "desc": "Offline CPU recognition with voice detection. Open Hardware to choose a language, download packs or enable live previews.",
-        "disk_size": "39 MiB",
-        "size_str": "35 MB",
-        "ram_str": "~120 MiB",
-        "lang": "Multilingual",
-        "best_for": "CPU dictation",
-        "tag": "CPU",
-    },
-    "tiny.en": {
-        "title": "tiny.en",
-        "subtitle": "Fastest, good for clean audio.",
-        "desc": "An ultra-compact 39M parameter model optimized for minimal memory footprint and fast inference. Best for rapid commands and clean audio on low-power CPUs.",
-        "params": "39M",
-        "size_str": "75 MB",
-        "ram_str": "~420 MB idle / ~720 MB active",
-        "lang": "English only",
-        "best_for": "Quick commands & clean audio",
-        "speed_pct": 0.95,
-        "speed_label": "Very Fast",
-        "acc_pct": 0.55,
-        "acc_label": "Good",
-        "tag": "",
-    },
-    "base.en": {
-        "title": "base.en",
-        "subtitle": "Balanced speed and accuracy for English.",
-        "desc": "The standard balanced 74M parameter model. Provides reliable English dictation with near-zero latency and minimal CPU/GPU overhead.",
-        "params": "74M",
-        "size_str": "142 MB",
-        "ram_str": "~510 MB idle / ~840 MB active",
-        "lang": "English only",
-        "best_for": "General usage & everyday speech",
-        "speed_pct": 0.85,
-        "speed_label": "Fast",
-        "acc_pct": 0.72,
-        "acc_label": "Balanced",
-        "tag": "",
-    },
-    "small.en": {
-        "title": "small.en",
-        "subtitle": "Better accuracy, still fast.",
-        "desc": "High accuracy 244M parameter model capable of handling diverse regional accents, technical vocabulary, and noisy background environments.",
-        "params": "244M",
-        "size_str": "466 MB",
-        "ram_str": "~900 MB idle / ~1.4 GB active",
-        "lang": "English only",
-        "best_for": "Accents & technical terms",
-        "speed_pct": 0.65,
-        "speed_label": "Moderate",
-        "acc_pct": 0.86,
-        "acc_label": "High",
-        "tag": "Recommended",
-    },
-    "medium.en": {
-        "title": "medium.en",
-        "subtitle": "High accuracy for nuanced context.",
-        "desc": "Deep 769M parameter acoustic model with excellent linguistic nuance and low Word Error Rate. Ideal for users with dedicated GPU headroom.",
-        "params": "769M",
-        "size_str": "1.5 GB",
-        "ram_str": "~2.0 GB idle / ~2.6 GB active",
-        "lang": "English only",
-        "best_for": "Complex vocabulary & noisy audio",
-        "speed_pct": 0.40,
-        "speed_label": "Slower",
-        "acc_pct": 0.92,
-        "acc_label": "Very High",
-        "tag": "",
-    },
-    "large-v3-turbo-q5_0": {
-        "title": "large-v3-turbo-q5_0",
-        "subtitle": "High accuracy, optimized for speed.",
-        "desc": "Quantized 5-bit Turbo checkpoint. Delivers state-of-the-art Large-v3 accuracy with 3x faster decoding, low VRAM usage, and 809M parameters.",
-        "params": "809M (Q5_0)",
-        "size_str": "548 MB",
-        "ram_str": "~850 MB idle / ~1.6 GB active",
-        "lang": "Multilingual / English",
-        "best_for": "Maximum accuracy with fast speed",
-        "speed_pct": 0.62,
-        "speed_label": "Fast",
-        "acc_pct": 0.95,
-        "acc_label": "High",
-        "tag": "",
-    },
-    "large-v3-turbo": {
-        "title": "large-v3-turbo",
-        "subtitle": "Uncompromising accuracy, 4-layer decoder.",
-        "desc": "OpenAI's official 4-layer fast decoder model. Uncompromised Large-v3 robustness across technical jargon and acronyms with 8x lower latency.",
-        "params": "809M",
-        "size_str": "1.5 GB",
-        "ram_str": "~1.8 GB idle / ~2.5 GB active",
-        "lang": "Multilingual / English",
-        "best_for": "Professional transcription",
-        "speed_pct": 0.50,
-        "speed_label": "Moderate",
-        "acc_pct": 0.96,
-        "acc_label": "Near-Perfect",
-        "tag": "",
-    },
-    "distil-small.en": {
-        "title": "distil-small.en",
-        "subtitle": "Fast and lightweight distilled model.",
-        "desc": "Knowledge-distilled version of small.en running 6x faster while preserving over 99% accuracy. Ideal for real-time streaming on Intel Arc.",
-        "params": "166M",
-        "size_str": "321 MB",
-        "ram_str": "~620 MB idle / ~1.1 GB active",
-        "lang": "English only",
-        "best_for": "Real-time streaming & coding",
-        "speed_pct": 0.88,
-        "speed_label": "Very Fast",
-        "acc_pct": 0.83,
-        "acc_label": "High",
-        "tag": "",
-    },
-    "distil-medium.en": {
-        "title": "distil-medium.en",
-        "subtitle": "Good balance of speed, size and accuracy.",
-        "desc": "Distilled 394M parameter model offering the sweet spot of speed, compact size, and accuracy. 6.8x faster than standard medium.",
-        "params": "394M",
-        "size_str": "758 MB",
-        "ram_str": "~1.2 GB idle / ~1.7 GB active",
-        "lang": "English only",
-        "best_for": "General usage & coding",
-        "speed_pct": 0.75,
-        "speed_label": "Fast",
-        "acc_pct": 0.90,
-        "acc_label": "High",
-        "tag": "",
-    },
-    "distil-large-v3": {
-        "title": "distil-large-v3",
-        "subtitle": "Flagship accuracy with 7.5x speedup.",
-        "desc": "Distilled flagship model providing Large-v3 robustness with 7.5x faster throughput on modern Intel Arc GPUs and 756M parameters.",
-        "params": "756M",
-        "size_str": "1.5 GB",
-        "ram_str": "~1.8 GB idle / ~2.6 GB active",
-        "lang": "English only",
-        "best_for": "Heavy prose & technical dictation",
-        "speed_pct": 0.58,
-        "speed_label": "Moderate",
-        "acc_pct": 0.94,
-        "acc_label": "Very High",
-        "tag": "",
-    },
-    "distil-large-v3.5": {
-        "title": "distil-large-v3.5",
-        "subtitle": "Best accuracy, larger size.",
-        "desc": "Latest state-of-the-art distilled large checkpoint with enhanced noise robustness, 756M parameters, and specialized technical tokenization.",
-        "params": "756M",
-        "size_str": "1.45 GB",
-        "ram_str": "~1.8 GB idle / ~2.6 GB active",
-        "lang": "English only",
-        "best_for": "Coding, punctuation & technical dictation",
-        "speed_pct": 0.52,
-        "speed_label": "Moderate",
-        "acc_pct": 0.97,
-        "acc_label": "Near-Perfect",
-        "tag": "",
-    },
-}
 
 # SVG Icon Assets for Crisp Retina Rendering
 SVG_ICONS = {
@@ -255,11 +89,8 @@ SVG_ICONS = {
     "chevron_down": """<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>""",
 }
 
-GITHUB_REPO_URL = "https://github.com/Master-Faraz/Wispo"
-GITHUB_BUG_REPORT_URL = "https://github.com/Master-Faraz/Wispo/issues/new"
-GITHUB_FEATURE_REQUEST_URL = "https://github.com/Master-Faraz/Wispo/discussions/categories/ideas-feature-requests"
-GITHUB_DISCUSSIONS_URL = "https://github.com/Master-Faraz/Wispo/discussions/categories/general"
-GITHUB_RELEASES_URL = "https://github.com/Master-Faraz/Wispo/releases"
+GITHUB_REPO_URL = "https://github.com/Master-Faraz/Wispo-ASR"
+GITHUB_BUG_REPORT_URL = f"{GITHUB_REPO_URL}/issues/new"
 LINKEDIN_PROFILE_URL = "https://www.linkedin.com/in/master-faraz"
 
 
@@ -274,9 +105,9 @@ _MACOS_LIQUID_GLASS_CSS = _load_settings_css()
 
 
 def main(argv: list[str] | None = None) -> int:
-    gtk = _load_gtk()
-    app = SettingsApp(gtk)
-    return app.run(argv)
+    from wispo.service import main as service_main
+
+    return service_main([])
 
 
 def _load_gtk():
@@ -297,42 +128,16 @@ class SettingsApp:
         self._on_quit = on_quit
         self._on_save_config = on_save_config
         self._config = load_config()
-        self._device = select_device(self._config.asr.effective_device)
-        self._selected_model_name = self._config.asr.model
         self._hotkey_keys = tuple(self._config.hotkey.keys)
         self._dictionary_entries_list = list(self._config.dictionary)
 
         # UI Widget references
         self.window = None
+        self._speed_dialog = None
         self._gtk_app = None
-        self._status_label = gtk.Label(xalign=0)
-        self._model_row_boxes: dict[str, object] = {}
-        self._model_name_labels: dict[str, object] = {}
-        self._radio_indicators: dict[str, object] = {}
-        self._download_buttons: dict[str, object] = {}
-        self._download_cancel_buttons: dict[str, object] = {}
-        self._download_pbar: dict[str, object] = {}
-        self._download_pbar_labels: dict[str, object] = {}
-        self._download_pbar_boxes: dict[str, object] = {}
-        self._download_status_labels: dict[str, object] = {}
+        self._status_label = gtk.Label(xalign=0, wrap=True, max_width_chars=70)
         self._download_cancel_events: dict[str, threading.Event] = {}
 
-        # Inspector widgets
-        self._inspector_model_title = None
-        self._inspector_model_desc = None
-        self._inspector_params = None
-        self._inspector_size = None
-        self._inspector_ram = None
-        self._inspector_lang = None
-        self._inspector_best_for = None
-        self._inspector_speed_bar = None
-        self._inspector_speed_lbl = None
-        self._inspector_acc_bar = None
-        self._inspector_acc_lbl = None
-
-        # Push to talk widgets
-        self._hotkey_box = None
-        self._dict_preview_box = None
         self._capture_stop = threading.Event()
 
         # Push-to-talk Studio state
@@ -385,38 +190,18 @@ class SettingsApp:
 
         # Hardware & Compute state
         self._hardware_threads = int(self._config.asr.threads)
-        self._hardware_device = str(self._config.asr.device)
-        self._hardware_gpu_device = int(self._config.asr.gpu_device)
-        self._hardware_chunk_ms = int(self._config.streaming.chunk_ms)
-        self._hardware_length_ms = int(self._config.streaming.length_ms)
-        self._hardware_language = str(self._config.asr.language)
-
         # Hardware widgets
         self._hw_threads_scale = None
         self._hw_threads_val_lbl = None
-        self._hw_device_rows: dict[str, object] = {}
-        self._hw_device_radio_imgs: dict[str, object] = {}
-        self._hw_latency_pills: dict[str, object] = {}
-        self._hw_latency_val_lbl = None
-        self._hw_lang_drop_down = None
-        self._language_options: list[tuple[str, str]] = []
-
-        # About state
-        self._about_update_btn = None
-        self._about_update_status_lbl = None
-        self._about_view_release_btn = None
-        self._is_checking_updates = False
-        self._latest_release_url = GITHUB_RELEASES_URL
-
         # Navigation state
         self._main_stack = None
         self._sidebar_nav_rows: dict[str, object] = {}
 
         # Engine status card state
-        self._engine_state = "ready"
+        self._engine_state = "initializing"
         self._engine_title = "Loading Engine..."
         self._engine_sub = "Initializing transcription"
-        self._engine_ready_sub = f"{self._device.name} • {self._config.asr.model}"
+        self._engine_ready_sub = "TinyASR • CPU"
         self._engine_stack = None
         self._status_dot = None
         self._loading_pbar = None
@@ -459,7 +244,7 @@ class SettingsApp:
         logo_path = find_logo_path()
         if logo_path and logo_path.is_file():
             try:
-                from gi.repository import GdkPixbuf, Gdk, GLib
+                from gi.repository import Gdk, GdkPixbuf, GLib
 
                 # Render at 2x scale for crisp retina display
                 render_scale = pixel_size * 2
@@ -479,15 +264,6 @@ class SettingsApp:
             badge.add_css_class("is-fallback")
         return self._make_svg("cube")
 
-    def run(self, argv: list[str] | None) -> int:
-        app = self.gtk.Application(application_id="com.wispo.Settings")
-        app.connect("activate", self._activate)
-        return app.run(None if argv is None else argv)
-
-    def _activate(self, app) -> None:
-        window = self.build(app)
-        window.present()
-
     def _apply_css(self) -> None:
         from gi.repository import Gdk
 
@@ -506,14 +282,15 @@ class SettingsApp:
         self._gtk_app = app
         self._apply_css()
 
-        window = gtk.ApplicationWindow(application=app, title="Wispo")
-        window.set_icon_name("com.wispo.Wispo")
+        window = gtk.ApplicationWindow(application=app, title="Wispo ASR")
+        window.set_icon_name(APP_ID)
         window.set_default_size(1040, 720)
         window.set_size_request(850, 560)  # Responsive minimum size
         window.set_resizable(True)
         window.set_decorated(False)  # Frameless for native macOS style
         window.add_css_class("macos-window")
         self.window = window
+        app.connect("shutdown", self._close_speed_dialog)
 
         # Top-level layout: Horizontal layout so sidebar spans full vertical height
         root_hbox = gtk.Box(orientation=gtk.Orientation.HORIZONTAL)
@@ -532,24 +309,6 @@ class SettingsApp:
         right_vbox.set_hexpand(True)
         right_vbox.set_vexpand(True)
 
-        # Main 2-column container (Center Model List + Right Inspector)
-        columns_hbox = gtk.Box(orientation=gtk.Orientation.HORIZONTAL)
-        columns_hbox.set_hexpand(True)
-        columns_hbox.set_vexpand(True)
-
-        center = self._build_center_panel()
-        center.set_hexpand(True)
-        center.set_halign(gtk.Align.FILL)
-        center.set_vexpand(True)
-        columns_hbox.append(center)
-
-        inspector = self._build_inspector_panel()
-        inspector.set_size_request(320, -1)
-        inspector.set_hexpand(False)
-        inspector.set_halign(gtk.Align.END)
-        inspector.set_vexpand(True)
-        columns_hbox.append(inspector)
-
         # Main Stack for switching between sections
         self._main_stack = gtk.Stack()
         self._main_stack.set_transition_type(gtk.StackTransitionType.CROSSFADE)
@@ -557,8 +316,7 @@ class SettingsApp:
         self._main_stack.set_hexpand(True)
         self._main_stack.set_vexpand(True)
 
-        # 1. Model Section (2-column layout)
-        self._main_stack.add_named(columns_hbox, "model")
+        self._main_stack.add_named(self._build_dictation_panel(), "dictation")
 
         # 2. Audio Section (Full width)
         audio_panel = self._build_audio_panel()
@@ -571,10 +329,6 @@ class SettingsApp:
         # 4. Dictionary Section (Full width studio)
         dict_panel = self._build_dictionary_panel()
         self._main_stack.add_named(dict_panel, "dictionary")
-
-        # 5. Hardware Section (Full width)
-        hardware_panel = self._build_hardware_panel()
-        self._main_stack.add_named(hardware_panel, "hardware")
 
         # 6. About Section (Full width studio)
         about_panel = self._build_about_panel()
@@ -600,9 +354,6 @@ class SettingsApp:
         window.connect("notify::fullscreened", self._on_maximized_notify)
         window.set_child(root_hbox)
 
-        # Initialize inspector with currently selected model
-        self._sync_backend_controls()
-        self._update_inspector(self._selected_model_name)
         return window
 
     # -------------------------------------------------------------------------
@@ -621,7 +372,7 @@ class SettingsApp:
             self.window.remove_css_class("window-maximized")
 
     def _on_red_clicked(self, *_args) -> None:
-        """Hide the application window to the background; keep Wispo running in the dock."""
+        """Hide the application window to the background; keep Wispo ASR running in the dock."""
         self._on_window_close_request()
 
     def _on_yellow_clicked(self, *_args) -> None:
@@ -684,7 +435,7 @@ class SettingsApp:
         r.set_valign(gtk.Align.CENTER)
         r.set_child(self._make_svg("traffic_close"))
         r.set_cursor_from_name("pointer")
-        r.set_tooltip_text("Hide to background (Wispo remains active in dock)")
+        r.set_tooltip_text("Hide to background (Wispo ASR remains active in dock)")
         r.connect("clicked", self._on_red_clicked)
 
         # Yellow = Minimize (Minus icon on hover)
@@ -730,8 +481,8 @@ class SettingsApp:
 
         brand_text = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=1)
         brand_text.set_hexpand(False)
-        title = gtk.Label(label="Wispo", xalign=0)
-        title.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Wispo</span>")
+        title = gtk.Label(label="Wispo ASR", xalign=0)
+        title.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Wispo ASR</span>")
         sub = gtk.Label(label="Transcribe. Anywhere.", xalign=0)
         sub.set_markup("<span font_size='8.5pt' alpha='55%'>Transcribe. Anywhere.</span>")
         brand_text.append(title)
@@ -741,12 +492,11 @@ class SettingsApp:
 
         # Nav Items with crisp SVGs
         nav_items = [
-            ("Model", "Choose transcription engine", "cube", True, "model"),
+            ("Dictation", "Language packs & CPU", "cube", True, "dictation"),
             ("Audio", "Microphone & detection", "microphone", False, "audio"),
             ("Push-to-talk", "Keyboard shortcut", "keyboard", False, "push_to_talk"),
             ("Dictionary", "Custom word corrections", "book", False, "dictionary"),
-            ("Hardware", "Processor, GPU & latency", "chip", False, "hardware"),
-            ("About", "Version & updates", "info", False, "about"),
+            ("About", "Version & support", "info", False, "about"),
         ]
 
         self._sidebar_nav_rows.clear()
@@ -862,7 +612,7 @@ class SettingsApp:
         text_col.append(self._ready_title_label)
 
         self._ready_sub_label = gtk.Label(xalign=0)
-        ready_sub_text = self._engine_ready_sub or f"{self._device.name} • {self._config.asr.model}"
+        ready_sub_text = self._engine_ready_sub or "TinyASR • CPU"
         self._ready_sub_label.set_markup(
             f"<span font_size='8pt' color='#9ca3af'>{pango_esc(ready_sub_text)}</span>"
         )
@@ -970,43 +720,6 @@ class SettingsApp:
         if self._main_stack:
             self._main_stack.set_visible_child_name(target_tag)
 
-    def _build_placeholder_panel(self, title_text: str, subtitle_text: str):
-        gtk = self.gtk
-        vbox = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=16)
-        vbox.add_css_class("audio-panel")
-        vbox.set_hexpand(True)
-        vbox.set_vexpand(True)
-
-        top_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        head_text = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        t = gtk.Label(label=title_text, xalign=0)
-        t.set_markup(f"<span font_weight='800' font_size='18pt' color='#ffffff'>{pango_esc(title_text)}</span>")
-        s = gtk.Label(label=subtitle_text, xalign=0)
-        s.set_markup(f"<span font_size='9pt' alpha='55%'>{pango_esc(subtitle_text)}</span>")
-        head_text.append(t)
-        head_text.append(s)
-        top_row.append(head_text)
-        vbox.append(top_row)
-
-        card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=10)
-        card.add_css_class("audio-card")
-        card.set_margin_top(12)
-        card.set_valign(gtk.Align.START)
-
-        c_title = gtk.Label(label=title_text, xalign=0)
-        c_title.set_markup(f"<span font_weight='700' font_size='11pt' color='#ffffff'>{pango_esc(title_text)} Configuration</span>")
-        card.append(c_title)
-
-        desc = gtk.Label(xalign=0)
-        desc.set_markup("<span font_size='9pt' alpha='65%'>Settings for this section are managed in <span font_family='monospace'>wispo.yaml</span> and can also be adjusted directly from the Model Inspector.</span>")
-        card.append(desc)
-        vbox.append(card)
-
-        return vbox
-
-    # -------------------------------------------------------------------------
-    # Audio View: Input Devices, Real-Time VU Meter & VAD Tuning
-    # -------------------------------------------------------------------------
     def _build_audio_panel(self):
         gtk = self.gtk
 
@@ -1131,8 +844,8 @@ class SettingsApp:
         t_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         t = gtk.Label(label="Input Device", xalign=0)
         t.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Input Device</span>")
-        s = gtk.Label(label="Select the audio capture source used by Wispo.", xalign=0)
-        s.set_markup("<span font_size='8.5pt' alpha='55%'>Select the audio capture source used by Wispo.</span>")
+        s = gtk.Label(label="Select the audio capture source used by Wispo ASR.", xalign=0)
+        s.set_markup("<span font_size='8.5pt' alpha='55%'>Select the audio capture source used by Wispo ASR.</span>")
         t_col.append(t)
         t_col.append(s)
         hdr.append(t_col)
@@ -1623,9 +1336,9 @@ class SettingsApp:
         return card
 
     def _reset_ptt_default(self) -> None:
-        self._hotkey_keys = ("copilot",)
+        self._hotkey_keys = ("ctrl", "super")
         self._render_hotkey_chips()
-        self._status_label.set_markup("<span font_size='8.5pt' color='#34d399'>● Reset shortcut to Copilot key. Click Save to apply.</span>")
+        self._status_label.set_markup("<span font_size='8.5pt' color='#34d399'>● Reset shortcut to Ctrl + Super. Click Save to apply.</span>")
 
     def _build_ptt_presets_card(self):
         gtk = self.gtk
@@ -1884,7 +1597,6 @@ class SettingsApp:
 
         self._refresh_dict_rules()
         self._update_dict_playground()
-        self._render_dict_preview()
         self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● {pango_esc(msg)}. Click Save to apply.</span>")
 
     def _build_dict_rules_card(self):
@@ -2030,14 +1742,12 @@ class SettingsApp:
             self._dictionary_entries_list[idx] = DictionaryEntry(phrase=e.phrase, replacement=e.replacement, enabled=is_active)
             self._refresh_dict_rules()
             self._update_dict_playground()
-            self._render_dict_preview()
 
     def _delete_dict_entry(self, idx: int):
         if 0 <= idx < len(self._dictionary_entries_list):
             deleted = self._dictionary_entries_list.pop(idx)
             self._refresh_dict_rules()
             self._update_dict_playground()
-            self._render_dict_preview()
             self._status_label.set_markup(f"<span font_size='8.5pt' color='#f87171'>● Deleted rule '{pango_esc(deleted.phrase)}'. Click Save to apply.</span>")
 
     def _build_dict_playground_card(self):
@@ -2115,7 +1825,6 @@ class SettingsApp:
                     ("pie torch", "PyTorch"),
                     ("tensor flow", "TensorFlow"),
                     ("hugging face", "Hugging Face"),
-                    ("whisper flow", "Wispo"),
                     ("wispo", "Wispo"),
                     ("scikit learn", "scikit-learn"),
                 ],
@@ -2178,55 +1887,31 @@ class SettingsApp:
 
         self._refresh_dict_rules()
         self._update_dict_playground()
-        self._render_dict_preview()
         msg = f"Imported {added} new terms from '{pack_name}' pack" if added > 0 else f"All terms from '{pack_name}' are already present"
         self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● {pango_esc(msg)}. Click Save to apply.</span>")
 
     # -------------------------------------------------------------------------
-    # Hardware & Performance View: CPU Threads, GPU Device, Latency & Language
+    # Dictation and CPU threads
     # -------------------------------------------------------------------------
-    def _build_hardware_panel(self):
+    def _build_dictation_panel(self):
         gtk = self.gtk
-
         scroller = gtk.ScrolledWindow()
-        scroller.set_policy(gtk.PolicyType.NEVER, gtk.PolicyType.EXTERNAL)
-        scroller.set_hexpand(True)
-        scroller.set_vexpand(True)
-
-        vbox = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=14)
-        vbox.add_css_class("audio-panel")
-        vbox.set_hexpand(True)
-
-        # 1. Header Title Row
-        top_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        head_text = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        title = gtk.Label(label="Hardware", xalign=0)
-        title.set_markup("<span font_weight='800' font_size='18pt' color='#ffffff'>Hardware</span>")
-        sub = gtk.Label(label="Configure CPU multi-threading, GPU compute acceleration, latency profiles, and language.", xalign=0)
-        sub.set_markup("<span font_size='9pt' alpha='55%'>Configure CPU multi-threading, GPU compute acceleration, latency profiles, and language.</span>")
-        head_text.append(title)
-        head_text.append(sub)
-        top_row.append(head_text)
-        vbox.append(top_row)
-
-        self._tiny_card = self._build_tiny_card()
-        vbox.append(self._tiny_card)
-
-        # 2. Card: Processor & CPU Threads
-        vbox.append(self._build_hw_threads_card())
-
-        # 3. Card: Compute Device & GPU Acceleration
-        vbox.append(self._build_hw_device_card())
-
-        # 4. Card: Performance & Latency Profiles
-        self._hw_latency_card = self._build_hw_latency_card()
-        vbox.append(self._hw_latency_card)
-
-        # 5. Card: Spoken Language Selection
-        self._hw_language_card = self._build_hw_language_card()
-        vbox.append(self._hw_language_card)
-
-        scroller.set_child(vbox)
+        scroller.set_policy(gtk.PolicyType.NEVER, gtk.PolicyType.AUTOMATIC)
+        panel = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=14)
+        panel.add_css_class("audio-panel")
+        title = gtk.Label(xalign=0)
+        title.set_markup("<span font_weight='800' font_size='18pt'>Dictation</span>")
+        panel.append(title)
+        panel.append(gtk.Label(
+            label="Choose a language and download its pack once. Recognition runs locally on your CPU.",
+            xalign=0, wrap=True,
+        ))
+        panel.append(self._build_tiny_card())
+        panel.append(self._build_hw_threads_card())
+        self._autostart = gtk.CheckButton(label="Start Wispo ASR when I sign in")
+        self._autostart.set_active(autostart_path().is_file())
+        panel.append(self._autostart)
+        scroller.set_child(panel)
         return scroller
 
     def _build_hw_threads_card(self):
@@ -2246,16 +1931,15 @@ class SettingsApp:
         t_col.append(t)
         t_col.append(s)
         hdr.append(t_col)
-
-        auto_btn = gtk.Button(label="⚡ Auto Recommend")
-        auto_btn.add_css_class("btn-learn")
-        auto_btn.set_cursor_from_name("pointer")
-        auto_btn.connect("clicked", lambda *_: self._apply_auto_threads())
-        hdr.append(auto_btn)
+        test = gtk.Button(label="Test Speed")
+        test.add_css_class("btn-learn")
+        test.set_cursor_from_name("pointer")
+        test.connect("clicked", self._test_speed)
+        hdr.append(test)
         card.append(hdr)
 
-        num_cores = os.cpu_count() or 4
-        max_threads = max(1, num_cores)
+        num_cores = os.cpu_count() or 1
+        self._hardware_threads = min(self._hardware_threads, num_cores)
 
         thread_box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4)
         top_line = gtk.Box(orientation=gtk.Orientation.HORIZONTAL)
@@ -2267,7 +1951,8 @@ class SettingsApp:
         top_line.append(self._hw_threads_val_lbl)
         thread_box.append(top_line)
 
-        scale = gtk.Scale.new_with_range(gtk.Orientation.HORIZONTAL, 1, max_threads, 1)
+        scale = gtk.Scale.new_with_range(gtk.Orientation.HORIZONTAL, 1, max(2, num_cores), 1)
+        scale.set_sensitive(num_cores > 1)
         scale.add_css_class("glass-scale")
         scale.set_value(float(self._hardware_threads))
         scale.set_draw_value(False)
@@ -2278,22 +1963,32 @@ class SettingsApp:
 
         help_lbl = gtk.Label(xalign=0, wrap=True)
         help_lbl.set_markup(
-            f"<span font_size='8pt' alpha='50%'>Specifies how many CPU cores Wispo uses for parallel matrix computation. For best responsiveness without freezing your system, we recommend setting this to 2 less than your total logical cores. Detected on your PC: {num_cores} logical cores.</span>"
+            f"<span font_size='8pt' alpha='50%'>Your system has {num_cores} logical cores. Reduce threads if other applications slow down.</span>"
         )
         thread_box.append(help_lbl)
         card.append(thread_box)
 
         return card
 
-    def _apply_auto_threads(self) -> None:
-        num_cores = os.cpu_count() or 4
-        recommended = max(1, num_cores - 2) if num_cores > 2 else 1
-        self._hardware_threads = recommended
-        if self._hw_threads_scale:
-            self._hw_threads_scale.set_value(float(recommended))
-        if self._hw_threads_val_lbl:
-            self._hw_threads_val_lbl.set_markup(f"<span font_weight='700' font_size='9.5pt' color='#a5b4fc'>{recommended} Threads</span>")
-        self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● Set CPU threads to recommended ({recommended} threads). Click Save to apply.</span>")
+    def _test_speed(self, *_args) -> None:
+        from wispo.speed_dialog import SpeedDialog
+
+        if self._speed_dialog is None:
+            selection = self._validated_language()
+            if selection is None:
+                return
+            language, candidates = selection
+            self._speed_dialog = SpeedDialog(
+                self.window, language, candidates, self._tiny_live.get_active(),
+                self._hardware_threads, self._hw_threads_scale.set_value,
+            )
+            self._speed_dialog.window.connect("unrealize", self._close_speed_dialog)
+        self._speed_dialog.window.present()
+
+    def _close_speed_dialog(self, *_args) -> None:
+        if self._speed_dialog:
+            self._speed_dialog.stop()
+            self._speed_dialog = None
 
     def _on_hw_threads_changed(self, scale) -> None:
         val = int(scale.get_value())
@@ -2301,189 +1996,6 @@ class SettingsApp:
         if self._hw_threads_val_lbl:
             self._hw_threads_val_lbl.set_markup(f"<span font_weight='700' font_size='9.5pt' color='#a5b4fc'>{val} Threads</span>")
         self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● CPU threads changed to {val}. Click Save to apply.</span>")
-
-    def _build_hw_device_card(self):
-        gtk = self.gtk
-        card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=12)
-        card.add_css_class("audio-card")
-
-        hdr = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
-        badge = self._make_badge("zap", "audio-badge", 28)
-        hdr.append(badge)
-
-        t_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        t = gtk.Label(label="Compute Device & Acceleration", xalign=0)
-        t.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Compute Device &amp; Acceleration</span>")
-        s = gtk.Label(label="Choose between automatic device selection, dedicated GPU offloading, or safe CPU fallback.", xalign=0)
-        self._hw_device_subtitle = s
-        t_col.append(t)
-        t_col.append(s)
-        hdr.append(t_col)
-        card.append(hdr)
-
-        device_options = [
-            ("auto", "Auto-Detect (Recommended)", "Probes Level Zero / Intel SYCL GPU, falling back to CPU safely."),
-            ("sycl", "GPU Acceleration (Intel SYCL)", "Forces inference execution onto the GPU Level Zero accelerator."),
-            ("cpu", "CPU Only", "Run transcription on the processor without GPU acceleration."),
-        ]
-
-        self._hw_device_rows.clear()
-        self._hw_device_radio_imgs.clear()
-
-        for dev_key, dev_title, dev_desc in device_options:
-            row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=12)
-            row.add_css_class("mic-device-row")
-            is_active = (self._hardware_device.lower() == dev_key)
-            if is_active:
-                row.add_css_class("mic-device-selected")
-
-            radio_img = self._make_svg("radio_on" if is_active else "radio_off")
-            radio_img.set_valign(gtk.Align.CENTER)
-            row.append(radio_img)
-            self._hw_device_radio_imgs[dev_key] = radio_img
-
-            text_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-            r_title = gtk.Label(label=dev_title, xalign=0)
-            r_title.set_markup(f"<span font_weight='600' font_size='9.5pt' color='#ffffff'>{pango_esc(dev_title)}</span>")
-            r_desc = gtk.Label(label=dev_desc, xalign=0)
-            r_desc.set_markup(f"<span font_size='8.5pt' alpha='50%'>{pango_esc(dev_desc)}</span>")
-            text_col.append(r_title)
-            text_col.append(r_desc)
-            row.append(text_col)
-
-            row.set_cursor_from_name("pointer")
-            click = gtk.GestureClick()
-            click.connect("released", lambda _g, _n, _x, _y, k=dev_key: self._select_hw_device(k))
-            row.add_controller(click)
-
-            self._hw_device_rows[dev_key] = row
-            card.append(row)
-
-        # GPU Index Selector
-        gpu_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
-        gpu_box.set_margin_top(4)
-        gpu_lbl = gtk.Label(xalign=0, hexpand=True)
-        gpu_lbl.set_markup("<span font_weight='600' font_size='9pt' color='#ffffff'>GPU Device Index (0 = primary, 1 = secondary)</span>")
-        gpu_box.append(gpu_lbl)
-
-        gpu_scale = gtk.Scale.new_with_range(gtk.Orientation.HORIZONTAL, 0, 3, 1)
-        gpu_scale.add_css_class("glass-scale")
-        gpu_scale.set_size_request(120, -1)
-        gpu_scale.set_value(float(self._hardware_gpu_device))
-        gpu_scale.set_draw_value(True)
-        gpu_scale.connect("value-changed", self._on_gpu_device_changed)
-        gpu_box.append(gpu_scale)
-        self._hw_gpu_box = gpu_box
-        card.append(gpu_box)
-
-        help_lbl = gtk.Label(xalign=0, wrap=True)
-        help_lbl.set_markup(
-            "<span font_size='8pt' alpha='50%'>Select whether transcription runs on your graphics card (GPU) or central processor (CPU). If your GPU encounters memory pressure or driver errors, switch to CPU Only.</span>"
-        )
-        self._hw_device_help = help_lbl
-        card.append(help_lbl)
-
-        return card
-
-    def _sync_backend_controls(self) -> None:
-        tiny = self._selected_model_name == TINYASR_MODEL
-        active = "cpu" if tiny else self._hardware_device.lower()
-        subtitle = (
-            "TinyASR runs on CPU. Your Whisper preferences are saved."
-            if tiny else "Choose automatic device selection, Intel SYCL or CPU."
-        )
-        self._hw_device_subtitle.set_markup(f"<span font_size='8.5pt' alpha='55%'>{subtitle}</span>")
-        for key, row in self._hw_device_rows.items():
-            row.set_sensitive(not tiny)
-            if key == active:
-                row.add_css_class("mic-device-selected")
-            else:
-                row.remove_css_class("mic-device-selected")
-            self._update_radio_icon(self._hw_device_radio_imgs[key], key == active)
-        self._hw_gpu_box.set_sensitive(not tiny)
-        self._hw_device_help.set_visible(not tiny)
-        self._tiny_card.set_visible(tiny)
-        self._hw_latency_card.set_visible(not tiny)
-        self._hw_language_card.set_visible(not tiny)
-
-    def _select_hw_device(self, key: str) -> None:
-        if self._selected_model_name == TINYASR_MODEL:
-            return
-        self._hardware_device = key
-        self._sync_backend_controls()
-        self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● Compute device set to {key.upper()}. Click Save to apply.</span>")
-
-    def _on_gpu_device_changed(self, scale) -> None:
-        val = int(scale.get_value())
-        self._hardware_gpu_device = val
-        self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● Target GPU device index set to {val}. Click Save to apply.</span>")
-
-    def _build_hw_latency_card(self):
-        gtk = self.gtk
-        card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=12)
-        card.add_css_class("audio-card")
-
-        hdr = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
-        badge = self._make_badge("sliders", "audio-badge", 28)
-        hdr.append(badge)
-
-        t_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        t = gtk.Label(label="Performance & Latency Profile", xalign=0)
-        t.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Performance &amp; Latency Profile</span>")
-        s = gtk.Label(label="Tune audio chunk dispatch frequency for snappy feedback or reduced CPU usage.", xalign=0)
-        s.set_markup("<span font_size='8.5pt' alpha='55%'>Tune audio chunk dispatch frequency for snappy feedback or reduced CPU usage.</span>")
-        t_col.append(t)
-        t_col.append(s)
-        hdr.append(t_col)
-
-        presets_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
-        presets_box.set_valign(gtk.Align.CENTER)
-        profiles = [
-            ("Snappy", 500, 3000),
-            ("Balanced", 1000, 5000),
-            ("Power Saver", 2000, 7000),
-        ]
-        self._hw_latency_pills.clear()
-        for pname, c_ms, l_ms in profiles:
-            btn = gtk.Button(label=pname)
-            btn.add_css_class("preset-pill")
-            if abs(self._hardware_chunk_ms - c_ms) < 100:
-                btn.add_css_class("preset-pill-active")
-            btn.set_cursor_from_name("pointer")
-            btn.connect("clicked", lambda *_, n=pname, c=c_ms, l=l_ms: self._apply_latency_preset(c, l, n))
-            self._hw_latency_pills[pname] = btn
-            presets_box.append(btn)
-
-        hdr.append(presets_box)
-        card.append(hdr)
-
-        self._hw_latency_val_lbl = gtk.Label(xalign=0)
-        self._hw_latency_val_lbl.set_markup(
-            f"<span font_size='9pt' color='#ffffff'>Active chunk interval: <b>{self._hardware_chunk_ms} ms</b> • Rolling buffer: <b>{self._hardware_length_ms} ms</b></span>"
-        )
-        card.append(self._hw_latency_val_lbl)
-
-        help_lbl = gtk.Label(xalign=0, wrap=True)
-        help_lbl.set_markup(
-            "<span font_size='8pt' alpha='50%'>Controls how frequently audio chunks are dispatched to the transcription engine. Shorter intervals give faster typing feedback but require a faster processor.</span>"
-        )
-        card.append(help_lbl)
-
-        return card
-
-    def _apply_latency_preset(self, chunk_ms: int, length_ms: int, profile_name: str) -> None:
-        self._hardware_chunk_ms = chunk_ms
-        self._hardware_length_ms = length_ms
-        for name, btn in self._hw_latency_pills.items():
-            if name == profile_name:
-                btn.add_css_class("preset-pill-active")
-            else:
-                btn.remove_css_class("preset-pill-active")
-        if self._hw_latency_val_lbl:
-            self._hw_latency_val_lbl.set_markup(
-                f"<span font_size='9pt' color='#ffffff'>Active chunk interval: <b>{chunk_ms} ms</b> • Rolling buffer: <b>{length_ms} ms</b></span>"
-            )
-        self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● Latency profile set to {profile_name} ({chunk_ms}ms). Click Save to apply.</span>")
 
     def _build_tiny_card(self):
         gtk = self.gtk
@@ -2525,7 +2037,7 @@ class SettingsApp:
         self._tiny_download.connect("clicked", self._download_tiny_pack)
         row.append(self._tiny_download)
         card.append(row)
-        self._tiny_info = gtk.Label(xalign=0, wrap=True)
+        self._tiny_info = gtk.Label(xalign=0, wrap=True, max_width_chars=70)
         card.append(self._tiny_info)
         self._tiny_choices = gtk.Grid(column_spacing=18, row_spacing=4)
         card.append(self._tiny_choices)
@@ -2547,7 +2059,7 @@ class SettingsApp:
         self._tiny_choices.set_visible(auto)
         if auto:
             enabled = self._config.asr.tinyasr_candidates
-            folder = model_path(TINYASR_MODEL).parent
+            folder = model_dir()
             for candidate in installed_languages(folder):
                 if candidate in self._tiny_checks:
                     continue
@@ -2557,7 +2069,11 @@ class SettingsApp:
                 self._tiny_choices.attach(check, index % 2, index // 2, 1, 1)
                 self._tiny_checks[candidate] = check
             prefix = "" if installed else "Download TinyLID first. "
-            self._tiny_info.set_text(prefix + "Choose which installed languages to detect. Wispo picks one per recording.")
+            self._tiny_info.set_text(
+                prefix + "Download each language pack, then select the languages you use. "
+                "TinyLID picks one language per recording. Similar languages such as Hindi "
+                "and Urdu can be confused. For best results, keep the list short."
+            )
         else:
             _, pack = LANGUAGES[code]
             shared = [label for label, filename in LANGUAGES.values() if filename == pack]
@@ -2590,7 +2106,7 @@ class SettingsApp:
 
         def work():
             try:
-                download_model(TINYASR_MODEL, language=code, progress=progress, cancel_event=cancel)
+                download_model(language=code, progress=progress, cancel_event=cancel)
             except InterruptedError:
                 self._idle(done, "Download cancelled.")
             except Exception as exc:
@@ -2600,82 +2116,6 @@ class SettingsApp:
 
         threading.Thread(target=work, name="wispo-language-pack", daemon=True).start()
 
-    def _build_hw_language_card(self):
-        gtk = self.gtk
-        card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=12)
-        card.add_css_class("audio-card")
-
-        hdr = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
-        badge = self._make_badge("book", "audio-badge", 28)
-        hdr.append(badge)
-
-        t_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        t = gtk.Label(label="Spoken Language", xalign=0)
-        t.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Spoken Language</span>")
-        s = gtk.Label(label="Select the primary language spoken during dictation.", xalign=0)
-        s.set_markup("<span font_size='8.5pt' alpha='55%'>Select the primary language spoken during dictation.</span>")
-        t_col.append(t)
-        t_col.append(s)
-        hdr.append(t_col)
-        card.append(hdr)
-
-        languages = [
-            ("en", "English (en)"),
-            ("auto", "Auto-Detect Language"),
-            ("es", "Spanish (es)"),
-            ("fr", "French (fr)"),
-            ("de", "German (de)"),
-            ("hi", "Hindi (hi)"),
-            ("zh", "Chinese (zh)"),
-            ("ja", "Japanese (ja)"),
-            ("it", "Italian (it)"),
-            ("pt", "Portuguese (pt)"),
-            ("ru", "Russian (ru)"),
-            ("ko", "Korean (ko)"),
-        ]
-        self._language_options = languages
-
-        lang_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=12)
-        lang_lbl = gtk.Label(label="Transcription Language:", xalign=0, hexpand=True)
-        lang_lbl.set_markup("<span font_weight='600' font_size='9pt' color='#ffffff'>Transcription Language:</span>")
-        lang_box.append(lang_lbl)
-
-        display_strings = [display for _, display in languages]
-        drop_down = gtk.DropDown.new_from_strings(display_strings)
-        drop_down.add_css_class("glass-dropdown")
-        drop_down.set_size_request(220, -1)
-
-        # Find current selected index
-        cur_lang = (self._hardware_language or "en").lower()
-        selected_idx = 0
-        for idx, (code, _) in enumerate(languages):
-            if code == cur_lang:
-                selected_idx = idx
-                break
-        drop_down.set_selected(selected_idx)
-        drop_down.connect("notify::selected", self._on_language_selected)
-        self._hw_lang_drop_down = drop_down
-        lang_box.append(drop_down)
-        card.append(lang_box)
-
-        help_lbl = gtk.Label(xalign=0, wrap=True)
-        help_lbl.set_markup(
-            "<span font_size='8pt' alpha='50%'>Select your spoken language. Note: If you choose a non-English language, ensure you have selected a multilingual model (e.g., large-v3-turbo or non-.en models) in the Model tab.</span>"
-        )
-        card.append(help_lbl)
-
-        return card
-
-    def _on_language_selected(self, drop_down, _pspec) -> None:
-        idx = drop_down.get_selected()
-        if 0 <= idx < len(self._language_options):
-            code, name = self._language_options[idx]
-            self._hardware_language = code
-            self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● Language set to {pango_esc(name)}. Click Save to apply.</span>")
-
-    # -------------------------------------------------------------------------
-    # About Section: Identity, Community & Support, Updates
-    # -------------------------------------------------------------------------
     def _build_about_panel(self):
         gtk = self.gtk
 
@@ -2691,10 +2131,10 @@ class SettingsApp:
         # 1. Header Title Row
         top_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
         head_text = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        title = gtk.Label(label="About Wispo", xalign=0)
-        title.set_markup("<span font_weight='800' font_size='18pt' color='#ffffff'>About Wispo</span>")
-        sub = gtk.Label(label="App identity, community support, and software updates.", xalign=0)
-        sub.set_markup("<span font_size='9pt' alpha='55%'>App identity, community support, and software updates.</span>")
+        title = gtk.Label(label="About Wispo ASR", xalign=0)
+        title.set_markup("<span font_weight='800' font_size='18pt' color='#ffffff'>About Wispo ASR</span>")
+        sub = gtk.Label(label="Version and project support.", xalign=0)
+        sub.set_markup("<span font_size='9pt' alpha='55%'>Version and project support.</span>")
         head_text.append(title)
         head_text.append(sub)
         top_row.append(head_text)
@@ -2705,9 +2145,6 @@ class SettingsApp:
 
         # 3. Section 2: Dedicated Community & Support
         vbox.append(self._build_about_community_card())
-
-        # 4. Section 3: Dedicated Software Updates
-        vbox.append(self._build_about_updates_card())
 
         scroller.set_child(vbox)
         return scroller
@@ -2728,8 +2165,8 @@ class SettingsApp:
         text_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4, hexpand=True, valign=gtk.Align.CENTER)
 
         name_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        name_lbl = gtk.Label(label="Wispo", xalign=0)
-        name_lbl.set_markup("<span font_weight='800' font_size='15pt' color='#ffffff'>Wispo</span>")
+        name_lbl = gtk.Label(label="Wispo ASR", xalign=0)
+        name_lbl.set_markup("<span font_weight='800' font_size='15pt' color='#ffffff'>Wispo ASR</span>")
         name_row.append(name_lbl)
 
         ver_pill = gtk.Label(label=f"v{wispo.__version__} Alpha")
@@ -2771,8 +2208,8 @@ class SettingsApp:
         t_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         t = gtk.Label(label="Community & Support", xalign=0)
         t.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Community &amp; Support</span>")
-        s = gtk.Label(label="Report issues, request features, join discussions, or connect with the developer.", xalign=0)
-        s.set_markup("<span font_size='8.5pt' alpha='55%'>Report issues, request features, join discussions, or connect with the developer.</span>")
+        s = gtk.Label(label="Report issues, suggest features or contact the developer.", xalign=0)
+        s.set_markup("<span font_size='8.5pt' alpha='55%'>Report issues, suggest features or contact the developer.</span>")
         t_col.append(t)
         t_col.append(s)
         hdr.append(t_col)
@@ -2795,85 +2232,10 @@ class SettingsApp:
             return btn
 
         btn_row.append(_make_community_btn("Report a Bug", "bug", GITHUB_BUG_REPORT_URL))
-        btn_row.append(_make_community_btn("Request a Feature", "sparkles", GITHUB_FEATURE_REQUEST_URL))
-        btn_row.append(_make_community_btn("Community Discussions", "terminal", GITHUB_DISCUSSIONS_URL))
+        btn_row.append(_make_community_btn("Request a Feature", "sparkles", GITHUB_BUG_REPORT_URL))
         btn_row.append(_make_community_btn("Contact Developer", "linkedin", LINKEDIN_PROFILE_URL))
 
         card.append(btn_row)
-        return card
-
-    def _build_about_updates_card(self):
-        gtk = self.gtk
-        import wispo
-
-        card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=12)
-        card.add_css_class("audio-card")
-
-        # Header Row
-        hdr = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
-        badge = self._make_badge("refresh", "audio-badge", 28)
-        hdr.append(badge)
-
-        t_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        t = gtk.Label(label="Updates", xalign=0)
-        t.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Updates</span>")
-        s = gtk.Label(label="Query official GitHub releases to check for new versions.", xalign=0)
-        s.set_markup("<span font_size='8.5pt' alpha='55%'>Query official GitHub releases to check for new versions.</span>")
-        t_col.append(t)
-        t_col.append(s)
-        hdr.append(t_col)
-        card.append(hdr)
-
-        # Status & Action Row
-        content_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=12, valign=gtk.Align.CENTER)
-
-        # Left Info column: Installed version + live status
-        info_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
-
-        ver_lbl = gtk.Label(xalign=0)
-        ver_lbl.set_markup(
-            f"<span font_size='9pt' color='#e2e8f0'>Installed version: <b>v{pango_esc(wispo.__version__)} Alpha</b></span>"
-        )
-        info_col.append(ver_lbl)
-
-        self._about_update_status_lbl = gtk.Label(xalign=0)
-        self._about_update_status_lbl.set_wrap(True)
-        self._about_update_status_lbl.set_markup(
-            "<span font_size='8.5pt' alpha='60%'>● Not verified yet • Click 'Check for Updates' to query official releases</span>"
-        )
-        info_col.append(self._about_update_status_lbl)
-        content_box.append(info_col)
-
-        # Right Action column: Check for Updates & View Release Notes buttons
-        btn_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8, valign=gtk.Align.CENTER)
-
-        # Check for Updates button
-        check_btn = gtk.Button()
-        check_btn.add_css_class("btn-save-purple")
-        check_btn.set_cursor_from_name("pointer")
-        b_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6, halign=gtk.Align.CENTER, valign=gtk.Align.CENTER)
-        b_box.append(self._make_svg("refresh"))
-        b_box.append(gtk.Label(label="Check for Updates"))
-        check_btn.set_child(b_box)
-        check_btn.connect("clicked", self._on_check_for_updates_clicked)
-        self._about_update_btn = check_btn
-        btn_box.append(check_btn)
-
-        # View Release Notes button
-        view_rel_btn = gtk.Button()
-        view_rel_btn.add_css_class("btn-learn")
-        view_rel_btn.set_cursor_from_name("pointer")
-        rel_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6, halign=gtk.Align.CENTER, valign=gtk.Align.CENTER)
-        rel_box.append(self._make_svg("external_link"))
-        rel_box.append(gtk.Label(label="View Release Notes"))
-        view_rel_btn.set_child(rel_box)
-        view_rel_btn.connect("clicked", lambda *_: self._open_url(self._latest_release_url))
-        self._about_view_release_btn = view_rel_btn
-        btn_box.append(view_rel_btn)
-
-        content_box.append(btn_box)
-        card.append(content_box)
-
         return card
 
     def _open_url(self, url: str) -> None:
@@ -2887,453 +2249,9 @@ class SettingsApp:
             except Exception:
                 pass
 
-    def _on_check_for_updates_clicked(self, *_args) -> None:
-        if self._is_checking_updates:
-            return
-        self._is_checking_updates = True
-        if self._about_update_btn:
-            self._about_update_btn.set_sensitive(False)
-        if self._about_update_status_lbl:
-            self._about_update_status_lbl.set_markup(
-                "<span font_size='8.5pt' color='#a5b4fc'>● Checking GitHub for latest release...</span>"
-            )
-
-        thread = threading.Thread(target=self._run_github_update_check, daemon=True)
-        thread.start()
-
-    def _run_github_update_check(self) -> None:
-        import json
-        import urllib.error
-        import urllib.request
-        from gi.repository import GLib
-        import wispo
-
-        current_ver_str = getattr(wispo, "__version__", "0.2.0").lstrip("v")
-        repo = "Master-Faraz/Wispo"
-        api_url = f"https://api.github.com/repos/{repo}/releases/latest"
-        headers = {
-            "User-Agent": f"Wispo-Desktop/{current_ver_str}",
-            "Accept": "application/vnd.github.v3+json",
-        }
-
-        def parse_ver(v_str: str) -> tuple[int, ...]:
-            clean = "".join(c if (c.isdigit() or c == ".") else " " for c in v_str.strip()).strip()
-            parts = clean.split()
-            if parts:
-                nums = [int(p) for p in parts[0].split(".") if p.isdigit()]
-                return tuple(nums)
-            return (0,)
-
-        try:
-            req = urllib.request.Request(api_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                tag = data.get("tag_name", "").strip()
-                html_url = data.get("html_url", GITHUB_RELEASES_URL)
-                remote_ver = parse_ver(tag)
-                curr_ver = parse_ver(current_ver_str)
-                if remote_ver > curr_ver:
-                    GLib.idle_add(self._on_update_check_finished, "update_available", tag, html_url)
-                else:
-                    GLib.idle_add(self._on_update_check_finished, "up_to_date", current_ver_str, html_url)
-                return
-        except urllib.error.HTTPError as err:
-            if err.code == 404:
-                # Check tags as fallback
-                tags_url = f"https://api.github.com/repos/{repo}/tags"
-                try:
-                    req_tags = urllib.request.Request(tags_url, headers=headers)
-                    with urllib.request.urlopen(req_tags, timeout=6) as t_resp:
-                        tags_data = json.loads(t_resp.read().decode("utf-8"))
-                        if tags_data:
-                            t_name = tags_data[0].get("name", "").strip()
-                            remote_ver = parse_ver(t_name)
-                            curr_ver = parse_ver(current_ver_str)
-                            if remote_ver > curr_ver:
-                                GLib.idle_add(
-                                    self._on_update_check_finished,
-                                    "update_available",
-                                    t_name,
-                                    f"https://github.com/{repo}/releases/tag/{t_name}",
-                                )
-                                return
-                except Exception:
-                    pass
-                GLib.idle_add(self._on_update_check_finished, "up_to_date", current_ver_str, GITHUB_RELEASES_URL)
-                return
-            elif err.code == 403:
-                GLib.idle_add(self._on_update_check_finished, "rate_limited", "GitHub rate limit reached", GITHUB_RELEASES_URL)
-                return
-            else:
-                GLib.idle_add(self._on_update_check_finished, "error", f"HTTP {err.code}", GITHUB_RELEASES_URL)
-                return
-        except Exception as exc:
-            GLib.idle_add(self._on_update_check_finished, "error", str(exc), GITHUB_RELEASES_URL)
-
-    def _on_update_check_finished(self, status: str, info: str, url: str) -> None:
-        self._is_checking_updates = False
-        if self._about_update_btn:
-            self._about_update_btn.set_sensitive(True)
-
-        if status == "update_available":
-            self._latest_release_url = url
-            if self._about_update_status_lbl:
-                self._about_update_status_lbl.set_markup(
-                    f"<span font_size='8.5pt' color='#fbbf24'>● Update available: <b>{pango_esc(info)}</b> (Manual install required)</span>"
-                )
-        elif status == "up_to_date":
-            if self._about_update_status_lbl:
-                self._about_update_status_lbl.set_markup(
-                    f"<span font_size='8.5pt' color='#34d399'>● Wispo is up to date (v{pango_esc(info)}) • Verified just now</span>"
-                )
-        elif status == "rate_limited":
-            if self._about_update_status_lbl:
-                self._about_update_status_lbl.set_markup(
-                    "<span font_size='8.5pt' color='#fbbf24'>● GitHub API rate limit reached. View releases directly via Release Notes.</span>"
-                )
-        else:
-            if self._about_update_status_lbl:
-                self._about_update_status_lbl.set_markup(
-                    "<span font_size='8.5pt' alpha='65%'>● Offline or unable to reach GitHub. Check repository.</span>"
-                )
-
-    # -------------------------------------------------------------------------
-    # Column 2: Center Model Selection List
-    # -------------------------------------------------------------------------
-    def _build_center_panel(self):
-        gtk = self.gtk
-        vbox = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=14)
-        vbox.add_css_class("center-panel")
-
-        # Header Title Row
-        top_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        head_text = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        title = gtk.Label(label="Model", xalign=0)
-        title.set_markup("<span font_weight='800' font_size='18pt' color='#ffffff'>Model</span>")
-        sub = gtk.Label(label="Choose the transcription model that best fits your needs.", xalign=0)
-        sub.set_markup("<span font_size='9pt' alpha='55%'>Choose the transcription model that best fits your needs.</span>")
-        head_text.append(title)
-        head_text.append(sub)
-        top_row.append(head_text)
-
-        vbox.append(top_row)
-
-        # Scrolled Model Card List
-        scroller = gtk.ScrolledWindow(vexpand=True)
-        scroller.set_hexpand(True)
-        scroller.set_policy(gtk.PolicyType.NEVER, gtk.PolicyType.EXTERNAL)
-        list_box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4)
-        list_box.set_hexpand(True)
-
-        on_disk = {name for name, _size in installed_models()}
-
-        for spec in CATALOG:
-            name = spec.name
-            meta = MODEL_METADATA.get(
-                name,
-                {
-                    "title": name,
-                    "subtitle": "Whisper transcription engine",
-                    "desc": "",
-                    "size_str": spec.size,
-                    "lang": "English",
-                    "best_for": "General dictation",
-                    "speed_pct": 0.5,
-                    "speed_label": "Standard",
-                    "acc_pct": 0.8,
-                    "acc_label": "Standard",
-                    "tag": "",
-                },
-            )
-            present = name in on_disk
-            is_active = name == self._selected_model_name
-
-            row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=12)
-            row.set_hexpand(True)
-            row.add_css_class("model-card-row")
-            if is_active:
-                row.add_css_class("model-card-selected")
-            self._model_row_boxes[name] = row
-
-            # Radio Icon
-            radio_img = self._make_svg("radio_on" if is_active else "radio_off")
-            radio_img.set_valign(gtk.Align.CENTER)
-            self._radio_indicators[name] = radio_img
-            row.append(radio_img)
-
-            # Center Model Metadata
-            card_info = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
-            top_line = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-
-            name_lbl = gtk.Label(label=name, xalign=0)
-            name_alpha = "100%" if present else "50%"
-            name_lbl.set_markup(f"<span font_weight='700' font_size='10pt' color='#ffffff' alpha='{name_alpha}'>{pango_esc(name)}</span>")
-            top_line.append(name_lbl)
-            self._model_name_labels[name] = name_lbl
-
-            size_pill = gtk.Label(label=meta["size_str"])
-            size_pill.add_css_class("pill-size")
-            top_line.append(size_pill)
-
-            if meta.get("tag"):
-                rec_pill = gtk.Label(label=meta["tag"])
-                rec_pill.add_css_class("pill-recommended")
-                top_line.append(rec_pill)
-
-            card_info.append(top_line)
-
-            sub_lbl = gtk.Label(label=meta["subtitle"], xalign=0)
-            sub_lbl.set_markup(f"<span font_size='8.5pt' alpha='50%'>{pango_esc(meta['subtitle'])}</span>")
-            card_info.append(sub_lbl)
-
-            # Hidden progress box for downloading
-            pbar_box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4)
-            pbar_box.set_visible(False)
-            self._download_pbar_boxes[name] = pbar_box
-
-            pbar = gtk.ProgressBar()
-            pbar.add_css_class("mini-pbar")
-            self._download_pbar[name] = pbar
-            pbar_box.append(pbar)
-
-            pbar_lbl = gtk.Label(xalign=0)
-            pbar_lbl.set_markup("<span font_size='8pt' color='#a78bfa' font_weight='600'>Starting download...</span>")
-            self._download_pbar_labels[name] = pbar_lbl
-            pbar_box.append(pbar_lbl)
-
-            card_info.append(pbar_box)
-
-            row.append(card_info)
-
-            # Right Side: Download status & action button
-            if not present:
-                dl_status = gtk.Label(label="Not downloaded")
-                dl_status.set_markup("<span font_size='8.5pt' alpha='40%'>Not downloaded</span>")
-                dl_status.set_valign(gtk.Align.CENTER)
-                self._download_status_labels[name] = dl_status
-                row.append(dl_status)
-
-                dl_btn = gtk.Button()
-                dl_btn.set_child(self._make_svg("download"))
-                dl_btn.add_css_class("btn-download-icon")
-                dl_btn.set_valign(gtk.Align.CENTER)
-                dl_btn.set_tooltip_text(f"Download {name}")
-                dl_btn.connect("clicked", self._start_download, name)
-                self._download_buttons[name] = dl_btn
-                row.append(dl_btn)
-
-                cancel_btn = gtk.Button()
-                cancel_btn.set_child(self._make_svg("cancel"))
-                cancel_btn.add_css_class("btn-cancel-icon")
-                cancel_btn.set_valign(gtk.Align.CENTER)
-                cancel_btn.set_visible(False)
-                cancel_btn.set_tooltip_text(f"Cancel download of {name}")
-                cancel_btn.connect("clicked", self._cancel_download, name)
-                self._download_cancel_buttons[name] = cancel_btn
-                row.append(cancel_btn)
-
-            # Click gesture to select model
-            click_gesture = gtk.GestureClick()
-            click_gesture.connect("released", lambda _g, _n, _x, _y, m=name: self._select_model(m))
-            row.add_controller(click_gesture)
-
-            list_box.append(row)
-
-        scroller.set_child(list_box)
-        vbox.append(scroller)
-        return vbox
-
-    # -------------------------------------------------------------------------
-    # Column 3: Right Inspector Panel
-    # -------------------------------------------------------------------------
-    def _build_inspector_panel(self):
-        gtk = self.gtk
-        vbox = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=10)
-        vbox.add_css_class("inspector-panel")
-        vbox.set_size_request(320, -1)
-        vbox.set_hexpand(False)
-        vbox.set_halign(gtk.Align.END)
-
-        # 1. Model Information Inspector Card
-        model_card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=10)
-        model_card.add_css_class("inspector-card")
-        model_card.set_hexpand(False)
-
-        card_heading = gtk.Label(label="Model Information", xalign=0)
-        card_heading.set_markup("<span font_size='8.5pt' font_weight='700' alpha='75%'>Model Information</span>")
-        model_card.append(card_heading)
-
-        title_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        badge = self._make_badge("cube_badge", "inspector-badge", 26)
-        title_box.append(badge)
-
-        self._inspector_model_title = gtk.Label(xalign=0)
-        self._inspector_model_title.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>distil-medium.en</span>")
-        title_box.append(self._inspector_model_title)
-        model_card.append(title_box)
-
-        self._inspector_model_desc = gtk.Label(xalign=0, wrap=True)
-        self._inspector_model_desc.set_max_width_chars(32)
-        self._inspector_model_desc.set_markup(
-            "<span font_size='8.5pt' alpha='65%'>Distilled 394M parameter model offering the sweet spot of speed, compact size, and accuracy. 6.8x faster than standard medium.</span>"
-        )
-        model_card.append(self._inspector_model_desc)
-
-        # Key-Value Grid
-        grid = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=5)
-
-        self._inspector_params = self._make_spec_row(grid, "Parameters", "394M")
-        self._inspector_size = self._make_spec_row(grid, "Disk Size", "758 MB")
-        self._inspector_ram = self._make_spec_row(grid, "Approx. RAM", "~1.2 GB idle / ~1.7 GB active")
-        self._inspector_lang = self._make_spec_row(grid, "Language", "English only")
-        self._inspector_best_for = self._make_spec_row(grid, "Best for", "General usage & coding")
-
-        # Speed row with progress bar (fixed 85px bar width)
-        speed_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        sp_lbl = gtk.Label(label="Speed", xalign=0)
-        sp_lbl.set_size_request(65, -1)
-        sp_lbl.set_markup("<span font_size='8.5pt' alpha='55%'>Speed</span>")
-        speed_row.append(sp_lbl)
-
-        sp_container = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8, hexpand=True, halign=gtk.Align.END)
-        self._inspector_speed_bar = gtk.ProgressBar()
-        self._inspector_speed_bar.add_css_class("mini-pbar")
-        self._inspector_speed_bar.set_size_request(85, 6)
-        self._inspector_speed_bar.set_hexpand(False)
-        self._inspector_speed_bar.set_fraction(0.75)
-        self._inspector_speed_bar.set_valign(gtk.Align.CENTER)
-        sp_container.append(self._inspector_speed_bar)
-
-        self._inspector_speed_lbl = gtk.Label(label="Fast", xalign=1.0)
-        self._inspector_speed_lbl.set_size_request(75, -1)
-        self._inspector_speed_lbl.set_hexpand(False)
-        self._inspector_speed_lbl.set_markup("<span font_size='8.5pt' font_weight='600'>Fast</span>")
-        sp_container.append(self._inspector_speed_lbl)
-        speed_row.append(sp_container)
-        self._inspector_speed_row = speed_row
-        grid.append(speed_row)
-
-        # Accuracy row with progress bar (fixed 85px bar width identical to speed bar)
-        acc_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        ac_lbl = gtk.Label(label="Accuracy", xalign=0)
-        ac_lbl.set_size_request(65, -1)
-        ac_lbl.set_markup("<span font_size='8.5pt' alpha='55%'>Accuracy</span>")
-        acc_row.append(ac_lbl)
-
-        ac_container = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8, hexpand=True, halign=gtk.Align.END)
-        self._inspector_acc_bar = gtk.ProgressBar()
-        self._inspector_acc_bar.add_css_class("mini-pbar")
-        self._inspector_acc_bar.set_size_request(85, 6)
-        self._inspector_acc_bar.set_hexpand(False)
-        self._inspector_acc_bar.set_fraction(0.90)
-        self._inspector_acc_bar.set_valign(gtk.Align.CENTER)
-        ac_container.append(self._inspector_acc_bar)
-
-        self._inspector_acc_lbl = gtk.Label(label="High", xalign=1.0)
-        self._inspector_acc_lbl.set_size_request(75, -1)
-        self._inspector_acc_lbl.set_hexpand(False)
-        self._inspector_acc_lbl.set_markup("<span font_size='8.5pt' font_weight='600'>High</span>")
-        ac_container.append(self._inspector_acc_lbl)
-        acc_row.append(ac_container)
-        self._inspector_acc_row = acc_row
-        grid.append(acc_row)
-
-        model_card.append(grid)
-        vbox.append(model_card)
-
-        # 2. Push-to-Talk Quick Card
-        hotkey_card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8)
-        hotkey_card.add_css_class("inspector-card")
-        hotkey_card.set_hexpand(False)
-
-        hk_head = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
-        hk_head.append(self._make_svg("reticle"))
-        hk_title = gtk.Label(label="Push-to-talk", xalign=0, hexpand=True)
-        hk_title.set_markup("<span font_size='9pt' font_weight='700' color='#ffffff'>Push-to-talk</span>")
-        hk_head.append(hk_title)
-
-        edit_btn = gtk.Button()
-        edit_btn.set_child(self._make_svg("pencil"))
-        edit_btn.add_css_class("btn-edit-pill")
-        edit_btn.connect("clicked", self._start_capture)
-        hk_head.append(edit_btn)
-        hotkey_card.append(hk_head)
-
-        # Keycap Chips
-        self._hotkey_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=5)
-        self._render_hotkey_chips()
-        hotkey_card.append(self._hotkey_box)
-
-        hk_sub = gtk.Label(xalign=0)
-        hk_sub.set_markup("<span font_size='8pt' alpha='50%'>Hold to transcribe while speaking.</span>")
-        hotkey_card.append(hk_sub)
-        vbox.append(hotkey_card)
-
-        # 3. Dictionary Quick Card
-        dict_card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8)
-        dict_card.add_css_class("inspector-card")
-        dict_card.set_hexpand(False)
-
-        dt_head = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
-        dt_head.append(self._make_svg("book"))
-        dt_title = gtk.Label(label="Dictionary", xalign=0, hexpand=True)
-        dt_title.set_markup("<span font_size='9pt' font_weight='700' color='#ffffff'>Dictionary</span>")
-        dt_head.append(dt_title)
-
-        edit_dict_btn = gtk.Button()
-        edit_dict_btn.add_css_class("btn-edit-pill")
-        ed_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=4)
-        ed_box.append(self._make_svg("pencil"))
-        ed_lbl = gtk.Label(label="Edit")
-        ed_lbl.set_markup("<span font_size='8pt' font_weight='600'>Edit</span>")
-        ed_box.append(ed_lbl)
-        edit_dict_btn.set_child(ed_box)
-        edit_dict_btn.connect("clicked", lambda *_: self._switch_section("dictionary"))
-        dt_head.append(edit_dict_btn)
-        dict_card.append(dt_head)
-
-        # Preview list of dictionary items
-        self._dict_preview_box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=6)
-        self._render_dict_preview()
-        dict_card.append(self._dict_preview_box)
-
-        vbox.append(dict_card)
-        return vbox
-
-    def _make_spec_row(self, container, label: str, val: str):
-        gtk = self.gtk
-        row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        l = gtk.Label(label=label, xalign=0)
-        l.set_markup(f"<span font_size='8.5pt' alpha='55%'>{pango_esc(label)}</span>")
-        row.append(l)
-
-        v = gtk.Label(label=val, xalign=1, hexpand=True)
-        v.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(val)}</span>")
-        row.append(v)
-        container.append(row)
-        return v
-
     def _render_hotkey_chips(self) -> None:
         gtk = self.gtk
 
-        # 1. Update mini inspector box
-        if self._hotkey_box is not None:
-            while True:
-                c = self._hotkey_box.get_first_child()
-                if c is None:
-                    break
-                self._hotkey_box.remove(c)
-
-            for i, key in enumerate(self._hotkey_keys):
-                if i > 0:
-                    plus = gtk.Label(label="+")
-                    plus.set_opacity(0.4)
-                    self._hotkey_box.append(plus)
-                chip = gtk.Label(label=key.capitalize())
-                chip.add_css_class("kbd-chip")
-                self._hotkey_box.append(chip)
-
-        # 2. Update large Push-to-Talk Studio box
         if self._ptt_hotkey_box is not None:
             while True:
                 c = self._ptt_hotkey_box.get_first_child()
@@ -3359,36 +2277,6 @@ class SettingsApp:
         # 3. Synchronize preset selections
         self._sync_preset_highlights()
 
-    def _render_dict_preview(self) -> None:
-        if self._dict_preview_box is None:
-            return
-        gtk = self.gtk
-        while True:
-            c = self._dict_preview_box.get_first_child()
-            if c is None:
-                break
-            self._dict_preview_box.remove(c)
-
-        shown = self._dictionary_entries_list[:3]
-        for entry in shown:
-            r = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-            r.add_css_class("dict-preview-row")
-            cb_img = self._make_svg("checkbox_checked")
-            cb_img.set_valign(gtk.Align.CENTER)
-            r.append(cb_img)
-
-            txt_phrase = gtk.Label(label=entry.phrase, xalign=0)
-            txt_phrase.set_markup(f"<span font_size='8.5pt' color='#ffffff' alpha='70%'>{pango_esc(entry.phrase)}</span>")
-            r.append(txt_phrase)
-
-            txt_repl = gtk.Label(label=entry.replacement, xalign=1, hexpand=True)
-            txt_repl.set_markup(f"<span font_size='8.5pt' font_weight='700' color='#ffffff'>{pango_esc(entry.replacement)}</span>")
-            r.append(txt_repl)
-            self._dict_preview_box.append(r)
-
-    # -------------------------------------------------------------------------
-    # Footer Action Bar
-    # -------------------------------------------------------------------------
     def _build_footer(self):
         gtk = self.gtk
         footer = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=12)
@@ -3400,14 +2288,14 @@ class SettingsApp:
 
         self._status_label.set_hexpand(True)
         self._status_label.set_markup(
-            "<span font_size='8.5pt' alpha='65%'>Closing this window leaves Wispo running in the dock. To quit completely, click <b>Quit</b>.</span>"
+            "<span font_size='8.5pt' alpha='65%'>Closing this window leaves Wispo ASR running in the dock. To quit completely, click <b>Quit</b>.</span>"
         )
         footer.append(self._status_label)
 
         # Right Actions: Quit & Save
         quit_btn = gtk.Button(label="Quit")
         quit_btn.add_css_class("btn-quit")
-        quit_btn.set_tooltip_text("Quit Wispo completely and stop background listening")
+        quit_btn.set_tooltip_text("Quit Wispo ASR completely and stop background listening")
         quit_btn.connect("clicked", self._on_quit_clicked)
         footer.append(quit_btn)
 
@@ -3419,33 +2307,8 @@ class SettingsApp:
         return footer
 
     # -------------------------------------------------------------------------
-    # Model Selection & Dynamic Inspector Updates
+    # Shortcut capture
     # -------------------------------------------------------------------------
-    def _select_model(self, name: str) -> None:
-        on_disk = {m for m, _ in installed_models()}
-        if name not in on_disk:
-            self._status_label.set_markup(f"<span font_size='8.5pt' alpha='75%'>Please download {pango_esc(name)} first using the arrow button.</span>")
-            self._update_inspector(name)
-            return
-
-        self._selected_model_name = name
-        self._sync_backend_controls()
-
-        # Update Radio circles and selected class
-        for m_name, row in self._model_row_boxes.items():
-            radio_img = self._radio_indicators.get(m_name)
-            if m_name == name:
-                row.add_css_class("model-card-selected")
-                if radio_img:
-                    self._update_radio_icon(radio_img, True)
-            else:
-                row.remove_css_class("model-card-selected")
-                if radio_img:
-                    self._update_radio_icon(radio_img, False)
-
-        self._update_inspector(name)
-        self._status_label.set_markup(f"<span font_size='8.5pt' alpha='85%'>Selected {pango_esc(name)}. Click Save to apply.</span>")
-
     def _update_radio_icon(self, img_widget, is_checked: bool) -> None:
         from gi.repository import Gdk, GLib
 
@@ -3453,262 +2316,6 @@ class SettingsApp:
         texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(svg_data))
         img_widget.set_from_paintable(texture)
 
-    def _update_inspector(self, name: str) -> None:
-        meta = MODEL_METADATA.get(name)
-        if not meta:
-            return
-
-        if self._inspector_model_title:
-            self._inspector_model_title.set_markup(f"<span font_weight='700' font_size='11pt' color='#ffffff'>{pango_esc(name)}</span>")
-        if self._inspector_model_desc:
-            self._inspector_model_desc.set_markup(f"<span font_size='8.5pt' alpha='65%'>{pango_esc(meta['desc'])}</span>")
-        if self._inspector_params:
-            self._inspector_params.get_parent().set_visible("params" in meta)
-            self._inspector_params.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta.get('params', ''))}</span>")
-        if self._inspector_size:
-            self._inspector_size.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta.get('disk_size', meta['size_str']))}</span>")
-        if self._inspector_ram:
-            self._inspector_ram.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta.get('ram_str', ''))}</span>")
-        if self._inspector_lang:
-            self._inspector_lang.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta['lang'])}</span>")
-        if self._inspector_best_for:
-            self._inspector_best_for.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta['best_for'])}</span>")
-        # The Whisper ratings do not apply to a different engine.
-        self._inspector_speed_row.set_visible("speed_pct" in meta)
-        self._inspector_acc_row.set_visible("acc_pct" in meta)
-        if name == TINYASR_MODEL:
-            return
-        if self._inspector_speed_bar:
-            self._inspector_speed_bar.set_fraction(meta["speed_pct"])
-        if self._inspector_speed_lbl:
-            self._inspector_speed_lbl.set_markup(f"<span font_size='8.5pt' font_weight='600'>{pango_esc(meta['speed_label'])}</span>")
-        if self._inspector_acc_bar:
-            self._inspector_acc_bar.set_fraction(meta["acc_pct"])
-        if self._inspector_acc_lbl:
-            self._inspector_acc_lbl.set_markup(f"<span font_size='8.5pt' font_weight='600'>{pango_esc(meta['acc_label'])}</span>")
-
-    # -------------------------------------------------------------------------
-    # Learn More Modal
-    # -------------------------------------------------------------------------
-    def _open_learn_modal(self, *_args) -> None:
-        gtk = self.gtk
-        dlg = gtk.Window(title="Transcription Models Guide")
-        dlg.set_transient_for(self.window)
-        dlg.set_modal(True)
-        dlg.set_default_size(440, 360)
-        dlg.add_css_class("macos-window")
-
-        box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(20)
-        box.set_margin_bottom(20)
-        box.set_margin_start(20)
-        box.set_margin_end(20)
-
-        t = gtk.Label(xalign=0)
-        t.set_markup("<span font_weight='800' font_size='14pt' color='#ffffff'>Choosing the Right Model</span>")
-        box.append(t)
-
-        info_text = (
-            "<b>Telegram TinyASR</b>\n"
-            "• Select <i>tinyasr.en</i>, then open Hardware for language packs, automatic detection and live previews.\n\n"
-            "<b>Distilled Models (Recommended):</b>\n"
-            "• <i>distil-medium.en</i> &amp; <i>distil-small.en</i> provide 6-8x faster inference on Intel Arc GPU while retaining 99% accuracy.\n\n"
-            "<b>Standard OpenAI Models:</b>\n"
-            "• <i>tiny.en</i> / <i>base.en</i>: Lowest CPU/RAM footprint, optimal for simple commands.\n"
-            "• <i>small.en</i> / <i>medium.en</i>: Higher vocabulary depth and accent resilience.\n\n"
-            "<b>Large &amp; Turbo:</b>\n"
-            "• <i>large-v3-turbo-q5_0</i>: State-of-the-art accuracy with 4-layer fast decoding."
-        )
-        body = gtk.Label(xalign=0, wrap=True)
-        body.set_markup(f"<span font_size='9pt' alpha='75%'>{info_text}</span>")
-        box.append(body)
-
-        box.append(gtk.Box(vexpand=True))
-
-        close_btn = gtk.Button(label="Got it")
-        close_btn.add_css_class("btn-save-purple")
-        close_btn.connect("clicked", lambda *_: dlg.close())
-        close_btn.set_halign(gtk.Align.END)
-        box.append(close_btn)
-
-        dlg.set_child(box)
-        dlg.present()
-
-    # -------------------------------------------------------------------------
-    # Model Download Handling
-    # -------------------------------------------------------------------------
-    def _start_download(self, _button, name: str) -> None:
-        cancel_ev = threading.Event()
-        self._download_cancel_events[name] = cancel_ev
-
-        btn = self._download_buttons.get(name)
-        if btn is not None:
-            btn.set_visible(False)
-
-        c_btn = self._download_cancel_buttons.get(name)
-        if c_btn is not None:
-            c_btn.set_visible(True)
-            c_btn.set_sensitive(True)
-
-        status_lbl = self._download_status_labels.get(name)
-        if status_lbl is not None:
-            status_lbl.set_markup("<span font_size='8.5pt' color='#a78bfa' font_weight='600'>Downloading...</span>")
-
-        pbar_box = self._download_pbar_boxes.get(name)
-        if pbar_box is not None:
-            pbar_box.set_visible(True)
-
-        pbar = self._download_pbar.get(name)
-        if pbar is not None:
-            pbar.set_fraction(0.0)
-
-        pbar_lbl = self._download_pbar_labels.get(name)
-        if pbar_lbl is not None:
-            pbar_lbl.set_markup("<span font_size='8pt' color='#a78bfa' font_weight='600'>Starting download...</span>")
-
-        self._status_label.set_markup(f"<span font_size='8.5pt' alpha='80%'>Downloading {pango_esc(name)}...</span>")
-        last = 0.0
-
-        def progress(written: int, total: int) -> None:
-            nonlocal last
-            now = time.monotonic()
-            if written != total and now - last < 0.15:
-                return
-            last = now
-            self._idle(self._download_progress, name, written, total)
-
-        def work() -> None:
-            try:
-                download_model(name, progress=progress, cancel_event=cancel_ev)
-            except InterruptedError:
-                self._idle(self._download_cancelled, name)
-                return
-            except Exception as exc:
-                self._idle(self._download_failed, name, str(exc))
-                return
-            self._idle(self._download_done, name)
-
-        threading.Thread(target=work, name=f"wispo-download-{name}", daemon=True).start()
-
-    def _cancel_download(self, _button, name: str) -> None:
-        cancel_ev = self._download_cancel_events.get(name)
-        if cancel_ev is not None:
-            cancel_ev.set()
-
-        c_btn = self._download_cancel_buttons.get(name)
-        if c_btn is not None:
-            c_btn.set_sensitive(False)
-
-        status_lbl = self._download_status_labels.get(name)
-        if status_lbl is not None:
-            status_lbl.set_markup("<span font_size='8.5pt' color='#f87171'>Cancelling...</span>")
-
-        pbar_lbl = self._download_pbar_labels.get(name)
-        if pbar_lbl is not None:
-            pbar_lbl.set_markup("<span font_size='8pt' color='#f87171' font_weight='600'>Cancelling download...</span>")
-
-    def _download_cancelled(self, name: str) -> bool:
-        self._download_cancel_events.pop(name, None)
-
-        pbar_box = self._download_pbar_boxes.get(name)
-        if pbar_box is not None:
-            pbar_box.set_visible(False)
-
-        c_btn = self._download_cancel_buttons.get(name)
-        if c_btn is not None:
-            c_btn.set_visible(False)
-
-        btn = self._download_buttons.get(name)
-        if btn is not None:
-            btn.set_visible(True)
-            btn.set_sensitive(True)
-
-        status_lbl = self._download_status_labels.get(name)
-        if status_lbl is not None:
-            status_lbl.set_markup("<span font_size='8.5pt' alpha='40%'>Not downloaded</span>")
-
-        self._status_label.set_markup(f"<span font_size='8.5pt' color='#fbbf24'>Download of {pango_esc(name)} cancelled.</span>")
-        return False
-
-    def _download_progress(self, name: str, written: int, total: int) -> bool:
-        if name not in self._download_cancel_events:
-            return False
-
-        pbar = self._download_pbar.get(name)
-        pbar_lbl = self._download_pbar_labels.get(name)
-        status_lbl = self._download_status_labels.get(name)
-
-        if total > 0:
-            pct = min(1.0, max(0.0, written / total))
-            pct_int = int(pct * 100)
-            written_str = _format_bytes(written)
-            total_str = _format_bytes(total)
-            progress_str = f"{pct_int}% ({written_str} / {total_str})"
-
-            if pbar is not None:
-                pbar.set_fraction(pct)
-            if pbar_lbl is not None:
-                pbar_lbl.set_markup(f"<span font_size='8pt' color='#c4b5fd' font_weight='600'>{pango_esc(progress_str)}</span>")
-            if status_lbl is not None:
-                status_lbl.set_markup(f"<span font_size='8.5pt' color='#a78bfa' font_weight='600'>{pct_int}%</span>")
-            self._status_label.set_markup(f"<span font_size='8.5pt' alpha='80%'>Downloading {pango_esc(name)}... {pango_esc(progress_str)}</span>")
-        return False
-
-    def _download_done(self, name: str) -> bool:
-        self._download_cancel_events.pop(name, None)
-
-        pbar_box = self._download_pbar_boxes.get(name)
-        if pbar_box is not None:
-            pbar_box.set_visible(False)
-
-        c_btn = self._download_cancel_buttons.get(name)
-        if c_btn is not None:
-            c_btn.set_visible(False)
-
-        btn = self._download_buttons.get(name)
-        if btn is not None:
-            btn.set_visible(False)
-
-        status_lbl = self._download_status_labels.get(name)
-        if status_lbl is not None:
-            status_lbl.set_visible(False)
-
-        name_lbl = self._model_name_labels.get(name)
-        if name_lbl is not None:
-            name_lbl.set_markup(f"<span font_weight='700' font_size='10pt' color='#ffffff' alpha='100%'>{pango_esc(name)}</span>")
-
-        if name == TINYASR_MODEL:
-            self._refresh_tiny_pack()
-        self._select_model(name)
-        self._status_label.set_markup(f"<span font_size='8.5pt' font_weight='700' color='#34d399'>● Downloaded {pango_esc(name)} successfully! Click Save to apply.</span>")
-        return False
-
-    def _download_failed(self, name: str, message: str) -> bool:
-        self._download_cancel_events.pop(name, None)
-
-        pbar_box = self._download_pbar_boxes.get(name)
-        if pbar_box is not None:
-            pbar_box.set_visible(False)
-
-        c_btn = self._download_cancel_buttons.get(name)
-        if c_btn is not None:
-            c_btn.set_visible(False)
-
-        btn = self._download_buttons.get(name)
-        if btn is not None:
-            btn.set_visible(True)
-            btn.set_sensitive(True)
-
-        status_lbl = self._download_status_labels.get(name)
-        if status_lbl is not None:
-            status_lbl.set_markup("<span font_size='8.5pt' alpha='40%'>Not downloaded</span>")
-
-        self._status_label.set_markup(f"<span font_size='8.5pt' color='#f87171'>Could not download {pango_esc(name)}: {pango_esc(message)}</span>")
-        return False
-
-    # -------------------------------------------------------------------------
-    # Shortcut Capture Handling
-    # -------------------------------------------------------------------------
     def _stop_capture(self, *_args) -> bool:
         self._capture_stop.set()
         self._is_capturing_shortcut = False
@@ -3780,156 +2387,66 @@ class SettingsApp:
         return False
 
     # -------------------------------------------------------------------------
-    # Dictionary Modal Window
+    # Settings persistence
     # -------------------------------------------------------------------------
-    def _open_dictionary_modal(self, *_args) -> None:
-        gtk = self.gtk
-        dlg = gtk.Window(title="Edit Dictionary")
-        dlg.set_transient_for(self.window)
-        dlg.set_modal(True)
-        dlg.set_default_size(500, 420)
-        dlg.add_css_class("macos-window")
-
-        box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(18)
-        box.set_margin_bottom(18)
-        box.set_margin_start(18)
-        box.set_margin_end(18)
-
-        title = gtk.Label(label="Custom Dictionary", xalign=0)
-        title.set_markup("<span font_weight='800' font_size='14pt' color='#ffffff'>Custom Dictionary</span>")
-        box.append(title)
-
-        sub = gtk.Label(label="Automatically correct phonetic errors and replace technical terms.", xalign=0)
-        sub.set_markup("<span font_size='8.5pt' alpha='60%'>Automatically correct phonetic errors and replace technical terms.</span>")
-        box.append(sub)
-
-        scroller = gtk.ScrolledWindow(vexpand=True)
-        rows_box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8)
-
-        entry_widgets = []
-        for e in self._dictionary_entries_list:
-            r = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-            cb = gtk.CheckButton(active=e.enabled)
-            p_in = gtk.Entry(text=e.phrase, placeholder_text="Spoken phrase", hexpand=True)
-            p_in.add_css_class("glass-entry")
-            arr = gtk.Label(label="➔")
-            arr.set_opacity(0.4)
-            r_in = gtk.Entry(text=e.replacement, placeholder_text="Replacement", hexpand=True)
-            r_in.add_css_class("glass-entry")
-            del_b = gtk.Button(label="✕")
-            del_b.add_css_class("btn-quit")
-
-            r.append(cb)
-            r.append(p_in)
-            r.append(arr)
-            r.append(r_in)
-            r.append(del_b)
-            rows_box.append(r)
-            entry_widgets.append((cb, p_in, r_in, r))
-            del_b.connect("clicked", lambda *_a, row=r: rows_box.remove(row))
-
-        def add_new(*_):
-            r = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-            cb = gtk.CheckButton(active=True)
-            p_in = gtk.Entry(placeholder_text="Spoken phrase", hexpand=True)
-            p_in.add_css_class("glass-entry")
-            arr = gtk.Label(label="➔")
-            arr.set_opacity(0.4)
-            r_in = gtk.Entry(placeholder_text="Replacement", hexpand=True)
-            r_in.add_css_class("glass-entry")
-            del_b = gtk.Button(label="✕")
-            del_b.add_css_class("btn-quit")
-            r.append(cb)
-            r.append(p_in)
-            r.append(arr)
-            r.append(r_in)
-            r.append(del_b)
-            rows_box.append(r)
-            entry_widgets.append((cb, p_in, r_in, r))
-            del_b.connect("clicked", lambda *_a, row=r: rows_box.remove(row))
-
-        scroller.set_child(rows_box)
-        box.append(scroller)
-
-        btn_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        add_b = gtk.Button(label="+ Add Word")
-        add_b.add_css_class("btn-quit")
-        add_b.connect("clicked", add_new)
-        btn_row.append(add_b)
-
-        btn_row.append(gtk.Box(hexpand=True))
-
-        done_b = gtk.Button(label="Done")
-        done_b.add_css_class("btn-save-purple")
-
-        def save_and_close(*_):
-            new_entries = []
-            for cb, p_in, r_in, r in entry_widgets:
-                if r.get_parent() is not None:
-                    phrase = p_in.get_text().strip()
-                    repl = r_in.get_text().strip()
-                    if phrase:
-                        new_entries.append(DictionaryEntry(phrase, repl, cb.get_active()))
-            self._dictionary_entries_list = new_entries
-            self._render_dict_preview()
-            dlg.close()
-
-        done_b.connect("clicked", save_and_close)
-        btn_row.append(done_b)
-        box.append(btn_row)
-
-        dlg.set_child(box)
-        dlg.present()
-
-    # -------------------------------------------------------------------------
-    # Save Settings
-    # -------------------------------------------------------------------------
-    def _save(self, *_args) -> None:
-        model = self._selected_model_name
-        if model == TINYASR_MODEL and not tinyasr_library_path().is_file():
-            self._status_label.set_text("Build TinyASR first with bash scripts/build_tinyasr.sh")
+    def restore_settings(self, requested, restored) -> None:
+        # Serialize rollback with Save on the GTK thread. A newer save takes priority.
+        if self._config != requested:
             return
-        if model not in dict(installed_models()):
-            self._status_label.set_markup(f"<span font_size='8.5pt' color='#f87171'>Please download {pango_esc(model)} before saving.</span>")
+        self._config = restored
+        self._hotkey_keys = restored.hotkey.keys
+        self._render_hotkey_chips()
+        asr = restored.asr
+        self._hw_threads_scale.set_value(asr.threads)
+        self._tiny_dropdown.set_selected(self._tiny_codes.index(asr.tinyasr_language))
+        for code, check in self._tiny_checks.items():
+            check.set_active(not asr.tinyasr_candidates or code in asr.tinyasr_candidates)
+        try:
+            save_user_settings(restored)
+        except OSError:
+            self._status_label.set_text("Restored previous settings in memory. Could not save them.")
             return
+        self._status_label.set_text("Could not apply settings. Restored the previous pack or shortcut.")
+
+    def _validated_language(self) -> tuple[str, tuple[str, ...]] | None:
         code = self._tiny_code()
         candidates = tuple(k for k, check in self._tiny_checks.items() if check.get_active())
-        if model == TINYASR_MODEL:
-            if not language_installed(code):
-                self._status_label.set_text("Download the selected language in Hardware before saving.")
-                return
-            if code == "auto" and not candidates:
-                self._status_label.set_text("Choose at least one language for auto-detection in Hardware.")
-                return
-        path = config_path(create=True)
-        vad_data = {
-            "rms_threshold": round(float(self._vad_rms_threshold), 4),
-            "noise_multiplier": round(float(self._vad_noise_mult), 2),
-            "hangover_ms": int(self._vad_hangover_ms),
-            "highpass_hz": round(float(self._vad_highpass_hz), 1),
-        }
-        save_user_settings(
-            path=path,
-            model=model,
-            entries=self._dictionary_entries_list,
-            hotkey=self._hotkey_keys,
-            audio_device=self._selected_audio_device,
-            vad_settings=vad_data,
-            threads=self._hardware_threads,
-            device=self._hardware_device,
-            gpu_device=self._hardware_gpu_device,
-            language=self._hardware_language,
-            tinyasr_language=code if model == TINYASR_MODEL else None,
-            tinyasr_candidates=candidates if model == TINYASR_MODEL and code == "auto" else None,
-            streaming_settings={
-                "tinyasr_live": self._tiny_live.get_active(),
-                "preview": self._tiny_preview.get_active(),
-                "chunk_ms": self._hardware_chunk_ms,
-                "length_ms": self._hardware_length_ms,
-            },
+        if not tinyasr_library_path().is_file():
+            self._status_label.set_text("Build TinyASR first with bash scripts/build_tinyasr.sh")
+            return
+        if not language_installed(code):
+            self._status_label.set_text("Download the selected pack in Dictation first.")
+            return
+        if code == "auto" and not candidates:
+            self._status_label.set_text("Download a language pack and select a detection candidate.")
+            return
+        return code, candidates
+
+    def _save(self, *_args) -> None:
+        selection = self._validated_language()
+        if selection is None:
+            return
+        code, candidates = selection
+        current = self._config
+        new_config = replace(
+            current,
+            asr=replace(current.asr, threads=self._hardware_threads, tinyasr_language=code,
+                        tinyasr_candidates=candidates if code == "auto" else current.asr.tinyasr_candidates),
+            streaming=replace(current.streaming, tinyasr_live=self._tiny_live.get_active(),
+                              preview=self._tiny_preview.get_active()),
+            audio=replace(current.audio, device=self._selected_audio_device),
+            vad=replace(current.vad, rms_threshold=round(self._vad_rms_threshold, 4),
+                        noise_multiplier=round(self._vad_noise_mult, 2),
+                        hangover_ms=self._vad_hangover_ms, highpass_hz=self._vad_highpass_hz),
+            hotkey=HotkeyConfig(tuple(self._hotkey_keys)),
+            dictionary=tuple(self._dictionary_entries_list),
         )
-        new_config = load_config(path)
+        try:
+            save_user_settings(new_config)
+            set_autostart(self._autostart.get_active())
+        except OSError as exc:
+            self._status_label.set_text(f"Could not save settings ({type(exc).__name__}).")
+            return
         old_asr = self._config.asr
         self._config = new_config
 
@@ -3938,7 +2455,7 @@ class SettingsApp:
             return
         self._on_save_config(new_config)
         if old_asr != new_config.asr or self._engine_state != "ready":
-            self.set_loading_progress(10, "Reloading Model...", f"Switching to {model}")
+            self.set_loading_progress(10, "Reloading Model...", f"Switching to {code}")
             self._status_label.set_markup(
                 "<span font_size='8.5pt' font_weight='700' color='#a5b4fc'>● Settings saved. Reloading model...</span>"
             )
