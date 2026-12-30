@@ -169,12 +169,11 @@ def _inject_final(keyboard, text: str, dictionary) -> None:
         return
     text = dictionary.process(text)
     try:
-        logging.info("injecting text: %r", text)
         keyboard.insert(text)
         logging.info("text injected successfully")
     except (PortalError, UnsupportedCharacter) as exc:
-        logging.exception("could not type the sentence: %s", exc)
-        return
+        # Injection errors can include characters from the user's dictation.
+        logging.error("could not type the sentence (%s)", type(exc).__name__)
 
 
 def benchmark_main(argv: list[str] | None = None) -> int:

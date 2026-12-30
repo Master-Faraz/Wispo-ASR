@@ -456,7 +456,6 @@ def _listen(
                         hud.start_processing()
                     text = app.stop_recording()
                     recording = False
-                    logging.info("transcribed text: %r", text)
                     if status is not None:
                         status.set_state("idle")
                     if hud is not None:

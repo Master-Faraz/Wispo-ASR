@@ -1,10 +1,12 @@
 from wispo.config import config_path, load_config, project_root
+from wispo.models import model_spec
 
 
-def test_repo_config_loads_the_stage1_model():
+def test_repo_config_matches_selected_model():
     config = load_config(project_root() / "wispo.yaml")
-    assert config.asr.model
-    assert config.asr.model_path.endswith(".bin")
+    spec = model_spec(config.asr.model)
+    assert config.asr.backend == spec.backend
+    assert config.asr.model_path == str(spec.relative_path)
     assert config.audio.sample_rate == 16000
     assert config.audio.channels == 1
     assert config.streaming.chunk_ms == 1000
@@ -19,4 +21,4 @@ def test_packaged_data_directory_uses_a_writable_settings_copy(monkeypatch, tmp_
 
     assert target == data_dir / "wispo.yaml"
     assert target.is_file()
-    assert load_config().asr.model == "small.en"
+    assert load_config() == load_config(project_root() / "wispo.yaml")

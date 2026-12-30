@@ -111,7 +111,7 @@ sudo /opt/wispo/uninstall.sh
 </p>
 
 - **Local inference**: Audio capture, voice activity detection, and speech transcription run on your machine. Wispo does not send microphone audio or transcripts to a remote transcription service.
-- **Local logs and optional network requests**: The desktop service writes diagnostic logs, including final transcripts, to `~/.local/state/wispo/service.log`. Model downloads contact the configured Hugging Face / ggml repositories; an explicit `wispo update` or Settings update check contacts GitHub Releases. Neither sends microphone audio or transcripts.
+- **Local logs and optional network requests** — The desktop service logs operational events to `~/.local/state/wispo/service.log` and omits dictated text. The `wispo transcribe` and `wispo benchmark` commands display transcripts in the terminal. Model downloads contact Hugging Face. Update checks contact GitHub Releases. Neither sends microphone audio or transcripts.
 - Reads a configurable hold-to-talk chord from Linux input devices (the Copilot key by default).
 - Captures 16 kHz mono audio through ALSA, including PipeWire's ALSA plugin. CLI previews use overlapping windows for Whisper and a continuous stream for TinyASR.
 - On key release, the desktop service transcribes the recording, applies the configured replacement dictionary, and injects the final text into the focused application via the XDG RemoteDesktop portal.
