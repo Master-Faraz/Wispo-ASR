@@ -126,6 +126,7 @@ def _run() -> int:
         wakeup.set()
 
     settings = SettingsApp(gtk, on_quit=request_quit, on_save_config=request_reload)
+    settings.setup.wakeup = wakeup
     hud = FloatingPillHUD(gtk)
 
     def on_activate(app) -> None:
@@ -203,14 +204,28 @@ def _listen(
     from wispo.injection.portal import PortalKeyboard
     from wispo.processing.dictionary import DictionaryProcessor
 
+    setup = settings.setup if settings is not None else None
+    recovery = settings.recovery if settings is not None else None
+    retry = trial = None
+
     def finish() -> None:
         GLib.idle_add(_quit_gtk)
 
     def request_keyboard() -> None:
         try:
             keyboard.open()
-        except PortalError:
+        except (PortalError, OSError, EOFError):
+            granted = False
             logging.warning("Keyboard permission unavailable. Retrying on insertion.")
+        else:
+            granted = True
+        if setup is not None:
+            setup.access = granted
+            settings._idle(setup.refresh_access)
+
+    def recover(text):
+        setup.access = None
+        recovery.offer(text)
 
     config = load_config()
     app = TranscriptionApp(config)
@@ -242,12 +257,13 @@ def _listen(
             app.engine.close()
             logging.warning("TinyASR unavailable at startup (%s)", type(exc).__name__)
             if settings is not None:
-                settings.set_loading_progress(0, "Pack unavailable", "Open Dictation")
+                settings.set_loading_progress(0, "Download a language pack in General", "")
                 settings._idle(settings._status_label.set_text, str(exc))
         else:
             if settings is not None:
                 settings.set_model_loaded(app.engine.system_info())
-            request_keyboard()
+            if setup is None or not setup.active:
+                request_keyboard()
 
         hold = HoldChord(config.hotkey.keys)
         hold.wakeup = wakeup
@@ -258,6 +274,11 @@ def _listen(
         while not stop_event.is_set():
             try:
                 if sleep_event is not None and sleep_event.is_set():
+                    retry = trial = None
+                    if setup is not None:
+                        settings._idle(recovery.clear)
+                        setup.access = None
+                        settings._idle(setup.refresh_access)
                     if recording:
                         try:
                             app.stop_recording(discard=True)
@@ -375,7 +396,7 @@ def _listen(
 
                                 first_load = not app.engine.loaded
                                 app.reload_model(new_config, on_progress=_report_progress)
-                                if first_load:
+                                if first_load and (setup is None or not setup.active):
                                     request_keyboard()
                                 if settings is not None:
                                     settings.set_model_loaded(app.engine.system_info())
@@ -395,8 +416,36 @@ def _listen(
                         if settings is not None and pending_cfg != new_config:
                             settings._idle(settings.restore_settings, pending_cfg, new_config)
                         app.config = config = new_config
+                if setup is not None and not recording and setup.access_requested.is_set():
+                    setup.access_requested.clear()
+                    request_keyboard()
+                    continue
+
+                if retry is not None:
+                    # A retry is a separate user gesture. Wait for key-up so
+                    # Ctrl/Super are no longer held when typing starts.
+                    if hold.held.is_set():
+                        stop_event.wait(0.03)
+                        continue
+                    text = recovery.take_retry(retry)
+                    retry = None
+                    try:
+                        if text and not setup.active and _can_insert(None, stop_event, sleep_event):
+                            _inject_final(keyboard, text, on_failure=recover)
+                    finally:
+                        text = ""
+                    continue
+
                 if app.engine.loaded and hold.held.is_set():
                     if not recording:
+                        if recovery is not None:
+                            retry = recovery.armed_version()
+                            if retry is not None:
+                                continue
+                        trial = setup.trial if setup is not None else None
+                        if setup is not None and setup.active and trial is None:
+                            stop_event.wait(0.05)
+                            continue
                         logging.info("hotkey down: recording started")
                         app.start_recording()
                         recording = True
@@ -425,8 +474,18 @@ def _listen(
                     try:
                         if not _can_insert(ready, stop_event, sleep_event):
                             continue
+                        if trial is not None:
+                            # Never inject a practice recording, even if the
+                            # user left the guide while decoding was underway.
+                            settings._idle(setup.preview, trial, dictionary.process(text))
+                            trial = None
+                            continue
+                        if setup is not None and setup.active:
+                            continue
                         inserting = time.perf_counter()
-                        if _inject_final(keyboard, text, dictionary) and settings is not None:
+                        success = _inject_final(keyboard, text, dictionary, on_failure=recover if recovery else None)
+                        if success and settings is not None:
+                            setup.access = True
                             settings.last_timings = tuple(round((t - released) * 1000) for t in (
                                 decoded, inserting, time.perf_counter()
                             ))
@@ -444,6 +503,9 @@ def _listen(
                         stop_event.wait(0.25)
             except Exception as exc:
                 logging.error("recording cycle failed (%s)", type(exc).__name__)
+                if trial is not None:
+                    settings._idle(setup.preview, trial, "Couldn’t transcribe. Check your microphone and try again.")
+                    trial = None
                 if recording:
                     try:
                         app.stop_recording(discard=True)
@@ -458,6 +520,8 @@ def _listen(
     except (PortalError, RuntimeError, OSError) as exc:
         logging.error("listener unavailable (%s)", type(exc).__name__)
         if settings is not None:
+            setup.shortcut_error = True
+            settings._idle(setup.refresh_access)
             settings._idle(settings._status_label.set_text, "Check keyboard access and restart Wispo ASR.")
             stop_event.wait()
     except KeyboardInterrupt:

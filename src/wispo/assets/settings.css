@@ -831,6 +831,12 @@ button.seg-btn.seg-btn-active:hover,
 }
 
 /* Progress Bar (Download & Loading strip) */
+progressbar.wispo-progress progress, progressbar.footer-progress progress {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+}
+
 progressbar.wispo-progress {
     min-height: 3px;
     padding: 0;
@@ -1039,30 +1045,26 @@ tooltip.background {
     padding: 10px;
 }
 
-@media (prefers-color-scheme: dark) {
-    :root {
-        --surface-canvas: #1d1d20;
-        --surface-elevated: #28282c;
-        --surface-muted: #26262a;
-        --surface-hover: #343439;
-        --surface-active: #414146;
-        --ink-primary: #f7f7f5;
-        --ink-secondary: #d1d1d6;
-        --ink-tertiary: #adadb5;
-        --ink-charcoal: #46464e;
-        --ink-charcoal-hover: #56565f;
-        --accent-text: #ff895c;
-        --accent-subtle: rgba(241, 90, 36, 0.18);
-        --border-hairline: #38383e;
-        --border-control: #484850;
-        --border-strong: #73737d;
-    }
-    .ink-icon { -gtk-icon-filter: invert(1); }
-    .text-ready { color: #60db8d; }
-    .text-warn { color: #ffbd63; }
-    .text-error, button.btn-quiet, button.btn-quiet:hover { color: #ff938d; }
-    switch.wispo-switch:not(:checked), scale.wispo-scale trough {
-        background-color: var(--border-control);
-        border-color: var(--border-strong);
-    }
+.theme-picker button.seg-btn {
+    min-width: 34px;
+    min-height: 26px;
+    padding: 0;
 }
+.theme-picker button.seg-btn:checked {
+    background: var(--ink-charcoal);
+}
+.theme-picker button.seg-btn:checked image {
+    -gtk-icon-filter: brightness(0) invert(1);
+}
+.setup-body { padding: 20px 25px; }
+.setup-title { font-size: 23px; font-weight: 750; color: var(--ink-primary); }
+.setup-stage { font-size: 11px; font-weight: 700; color: var(--accent-text); }
+.setup-card {
+    background: var(--surface-elevated);
+    color: var(--ink-primary);
+    padding: 16px;
+    border-radius: 14px;
+    border: 1px solid var(--border-hairline);
+}
+.setup-progress { min-height: 3px; border-radius: 3px; background: var(--border-hairline); }
+.setup-progress.complete { background: var(--accent); }

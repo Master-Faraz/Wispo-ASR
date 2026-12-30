@@ -116,3 +116,20 @@ def test_log_rotation_is_bounded(tmp_path, monkeypatch):
         assert handler.backupCount == 3
     finally:
         handler.close()
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_only_final_text_uses_detected_language_for_formatting(recording, live, enabled):
+    app = recording
+    app.config = Config(streaming=StreamingConfig(tinyasr_live=live, smart_formatting=enabled))
+    app.engine.last_language = "es"
+    raw = "hola nueva línea mundo"
+    app.engine.finish_stream.return_value = app.engine.finalize.return_value = raw
+    app.engine.transcribe_chunk.return_value = raw
+    app.capture.read.return_value = np.full(6400, 0.25, dtype=np.float32)
+    app.start_recording()
+    event = app.read_once(force_speech=True, transcribe=live)
+    if live:
+        assert event.text == raw
+    assert app.stop_recording() == ("Hola\nMundo" if enabled else raw)

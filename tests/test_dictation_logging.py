@@ -170,3 +170,51 @@ def test_wait_for_delayed_hud_and_cancel_when_suspended():
     ready.wait.side_effect = [False]
     assert not _can_insert(ready, stop, suspended)
     assert not _can_insert(None, stop, suspended)
+
+
+@pytest.mark.parametrize("action", ["practice", "exit_during_decode", "retry"])
+def test_practice_is_isolated_and_retry_does_not_record_or_reprocess(action):
+    from wispo.setup_flow import SetupFlow
+
+    settings = Mock()
+    settings._config = Config(
+        setup_complete=action == "retry",
+        dictionary=(DictionaryEntry("sample", "replacement"),),
+    )
+    settings._idle.side_effect = lambda fn, *args: fn(*args)
+    setup = settings.setup = SetupFlow(settings)
+    setup.step = 2
+    setup.result = Mock()
+    setup.trial = object() if setup.active else None
+    recovery = settings.recovery
+    recovery.armed_version.return_value = 42 if action == "retry" else None
+    recovery.take_retry.return_value = "sample"
+    stop = Mock()
+    stop.is_set.side_effect = [False, False, False, True]
+
+    def finish():
+        if action == "exit_during_decode":
+            setup.clear_trial()
+            setup.active = False
+        return "sample"
+
+    with (
+        patch.dict(sys.modules, {"gi.repository": Mock()}),
+        patch("wispo.service.load_config", return_value=settings._config),
+        patch("wispo.application.TranscriptionApp") as factory,
+        patch("wispo.hotkey.linux.HoldChord") as hold,
+        patch("wispo.injection.portal.PortalKeyboard") as keyboard,
+    ):
+        factory.return_value.engine.loaded = True
+        factory.return_value.stop_recording.side_effect = finish
+        hold.return_value.held.is_set.side_effect = [True, False]
+        _listen(stop, status=None, settings=settings)
+
+    if action == "retry":
+        factory.return_value.start_recording.assert_not_called()
+        recovery.take_retry.assert_called_once_with(42)
+        keyboard.return_value.insert.assert_called_once_with("sample")
+    else:
+        keyboard.return_value.open.assert_not_called()
+        keyboard.return_value.insert.assert_not_called()
+        setup.result.set_text.assert_called_once_with("replacement" if action == "practice" else "")

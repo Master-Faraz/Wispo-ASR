@@ -27,12 +27,15 @@ from wispo.audio.capture import AudioCapture
 from wispo.audio.vad import EnergyVad
 from wispo.metrics import process_rss_mb
 from wispo.audio.sources import _node_name, parse_wpctl_sources, resolve_mic
-from wispo.config import DictionaryEntry, HotkeyConfig, load_config, save_user_settings
+from wispo.config import DictionaryEntry, HotkeyConfig, config_path, load_config, save_user_settings
 from wispo.desktop import APP_ID, autostart_path, set_autostart
 from wispo.hotkey.linux import capture_chord, format_chord
 from wispo.models import download_model, language_download_size, language_installed
 from wispo.paths import model_dir
 from wispo.processing.dictionary import DictionaryProcessor
+from wispo.processing.formatting import format_spoken
+from wispo.recovery import Recovery
+from wispo.setup_flow import SetupFlow
 
 
 def pango_esc(text: str) -> str:
@@ -50,6 +53,23 @@ def _format_bytes(bytes_count: int) -> str:
 
 
 SVG_ICONS = {
+    "theme_light": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#424249" stroke-width="1.9" stroke-linecap="round">'
+        '<circle cx="12" cy="12" r="4.5"/>'
+        '<path d="M12 1.5V4m0 16v2.5M1.5 12H4m16 0h2.5M4.6 4.6l1.8 1.8m11.2 11.2 1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/>'
+        "</svg>"
+    ),
+    "theme_dark": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#424249" stroke-width="1.9" stroke-linejoin="round">'
+        '<path d="M20.8 14.2A9 9 0 0 1 9.8 3.2a9.1 9.1 0 1 0 11 11Z"/>'
+        "</svg>"
+    ),
+    "theme_system": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#424249" stroke-width="1.9" stroke-linecap="round">'
+        '<rect x="2" y="3.5" width="20" height="13" rx="2.2"/>'
+        '<path d="M12 16.5V21m-4 0h8"/>'
+        "</svg>"
+    ),
     "win_min": (
         '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14" fill="none">'
         '<line x1="2.5" y1="7.5" x2="11.5" y2="7.5" stroke="#2f2f34" stroke-width="1.1" stroke-linecap="round"/>'
@@ -191,6 +211,11 @@ class SettingsApp:
         self._on_quit = on_quit
         self._on_save_config = on_save_config
         self._config = load_config()
+        if not config_path().is_file():
+            self._config = replace(self._config, setup_complete=False)
+        self.recovery = Recovery(self)
+        self.setup = SetupFlow(self)
+        self._theme_buttons = {}
         self._hotkey_keys = tuple(self._config.hotkey.keys)
         self._dictionary_entries_list = list(self._config.dictionary)
         self._saved_autostart = autostart_path().is_file()
@@ -235,6 +260,7 @@ class SettingsApp:
         self._tiny_choices = None
         self._tiny_checks: dict[str, object] = {}
         self._download_cancel_events: dict[str, threading.Event] = {}
+        self._pack_needs_load = False
 
         # General: System & Performance
         self._autostart = None
@@ -308,7 +334,7 @@ class SettingsApp:
 
     def _make_svg(self, name: str, pixel_size: int | None = None):
         img = self.gtk.Image.new_from_paintable(self._svg_paintable(name, pixel_size))
-        if name.startswith("win_") or name in {"github", "bug", "sparkles", "linkedin", "chevron_down", "chevron_right"}:
+        if name.startswith(("win_", "theme_")) or name in {"github", "bug", "sparkles", "linkedin", "chevron_down", "chevron_right"}:
             img.add_css_class("ink-icon")
         if pixel_size is not None:
             img.set_pixel_size(pixel_size)
@@ -359,22 +385,42 @@ class SettingsApp:
     def _apply_css(self) -> None:
         from gi.repository import Gdk
 
-        display = Gdk.Display.get_default()
-        if display is not None:
-            provider = self.gtk.CssProvider()
-            if provider.find_property("prefers-color-scheme"):
-                from gi.repository import GObject
+        self._provider = self.gtk.CssProvider()
+        self._desktop = self.gtk.Settings.get_default()
+        prop = "gtk-interface-color-scheme" if self._desktop.find_property("gtk-interface-color-scheme") else "gtk-theme-name"
+        self._desktop.connect("notify::" + prop, self._refresh_theme)
+        self._refresh_theme()
+        self.gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), self._provider, self.gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
 
-                self.gtk.Settings.get_default().bind_property(
-                    "gtk-interface-color-scheme", provider, "prefers-color-scheme",
-                    GObject.BindingFlags.SYNC_CREATE,
-                )
-            provider.load_from_data(_SETTINGS_CSS.encode("utf-8"))
-            self.gtk.StyleContext.add_provider_for_display(
-                display,
-                provider,
-                self.gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
-            )
+    def _refresh_theme(self, *_args) -> None:
+        theme = self._config.theme
+        if theme == "system":
+            if self._desktop.find_property("gtk-interface-color-scheme"):
+                dark = self._desktop.props.gtk_interface_color_scheme == self.gtk.InterfaceColorScheme.DARK
+            else:
+                dark = "dark" in self._desktop.props.gtk_theme_name.lower()
+        else:
+            dark = theme == "dark"
+        css = _SETTINGS_CSS
+        if dark:
+            css += (Path(__file__).parent / "assets/settings-dark.css").read_text(encoding="utf-8")
+        self._provider.load_from_data(css.encode("utf-8"))
+
+    def _choose_theme(self, button, theme) -> None:
+        if not button.get_active() or theme == self._config.theme:
+            return
+        # Persist appearance immediately without committing other draft changes.
+        updated = replace(self._config, theme=theme)
+        try:
+            save_user_settings(updated)
+        except OSError:
+            self._theme_buttons[self._config.theme].set_active(True)
+            self._show_transient_status("Could not save appearance.", "error")
+            return
+        self._config = updated
+        self._refresh_theme()
 
     def _set_dot_state(self, state: str) -> None:
         if self._status_dot is None:
@@ -393,6 +439,8 @@ class SettingsApp:
                 pass
             self._transient_status_id = None
         self._status_label.set_text(message)
+        if self.setup.active:
+            self.setup.notice.set_text(message)
         self._set_dot_state(dot_state)
 
         def _restore():
@@ -411,11 +459,13 @@ class SettingsApp:
         saved = cfg.asr.tinyasr_candidates or tuple(self._tiny_checks)
         candidates_dirty = code == "auto" and set(candidates) != set(saved)
         return any((
+            self._pack_needs_load,
             self._hardware_threads != cfg.asr.threads,
             code != cfg.asr.tinyasr_language,
             candidates_dirty,
             self._tiny_live.get_active() != cfg.streaming.tinyasr_live,
             self._tiny_preview.get_active() != cfg.streaming.preview,
+            self._formatting.get_active() != cfg.streaming.smart_formatting,
             self._selected_audio_device != cfg.audio.device,
             self._filter_pauses is not None and self._filter_pauses.get_active() != cfg.vad.filter_pauses,
             round(self._vad_rms_threshold, 4) != round(cfg.vad.rms_threshold, 4),
@@ -460,7 +510,7 @@ class SettingsApp:
 
         window = gtk.ApplicationWindow(application=app, title="Wispo ASR")
         window.set_icon_name(APP_ID)
-        window.set_default_size(530, 610)
+        window.set_default_size(530, 660)
         window.set_size_request(460, 480)
         window.set_resizable(True)
         window.set_decorated(False)
@@ -482,7 +532,8 @@ class SettingsApp:
         root.append(header_handle)
 
         # 2. Horizontal tab bar
-        root.append(self._build_tab_bar())
+        self._tabs = self._build_tab_bar()
+        root.append(self._tabs)
 
         # 3. Page stack
         self._main_stack = gtk.Stack()
@@ -500,11 +551,14 @@ class SettingsApp:
         # 4. Ultra-thin loading strip + bottom status bar
         self._loading_pbar = gtk.ProgressBar()
         self._loading_pbar.add_css_class("footer-progress")
-        self._loading_pbar.set_fraction(0.0)
-        self._loading_pbar.set_visible(self._engine_state != "ready")
+        self._loading_pbar.set_fraction(self._loading_percent / 100.0)
+        self._loading_pbar.set_visible(self._engine_state != "ready" and self._loading_percent > 0)
         root.append(self._loading_pbar)
 
-        root.append(self._build_footer())
+        self._footer = self._build_footer()
+        root.append(self._footer)
+        self.setup.build(root)
+        app.connect("shutdown", lambda *_: self.recovery.clear())
 
         window.connect("close-request", self._on_window_close_request)
         window.connect("notify::maximized", self._on_maximized_notify)
@@ -527,6 +581,21 @@ class SettingsApp:
         title.add_css_class("title-wordmark")
         title.set_valign(gtk.Align.CENTER)
         header.append(title)
+
+        themes = gtk.Box(valign=gtk.Align.CENTER, css_classes=["segmented-group", "theme-picker"])
+        for name in ("light", "dark", "system"):
+            button = gtk.ToggleButton(css_classes=["seg-btn"])
+            button.set_child(self._make_svg(f"theme_{name}", pixel_size=16))
+            label = "System theme" if name == "system" else f"{name.title()} mode"
+            button.update_property([gtk.AccessibleProperty.LABEL], [label])
+            if self._theme_buttons:
+                button.set_group(self._theme_buttons["light"])
+            button.set_active(self._config.theme == name)
+            button.set_tooltip_text("System theme · Follow the desktop" if name == "system" else label)
+            button.connect("toggled", self._choose_theme, name)
+            self._theme_buttons[name] = button
+            themes.append(button)
+        header.append(themes)
 
         controls = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=2)
         controls.set_valign(gtk.Align.CENTER)
@@ -610,7 +679,7 @@ class SettingsApp:
             line("Last dictation · after shortcut release", "row-title")
             line(f"Recognition finished in {decode} ms\nInsertion started at {start} ms and finished at {end} ms")
         line("Closing Settings keeps dictation ready. Quit stops Wispo.")
-        line("Some languages use a temporary paste. Clipboard history may retain this text.")
+        line("Multiline text and some languages use a temporary paste. Clipboard history may retain this text.")
         popover.set_child(content)
 
     def _build_footer(self):
@@ -689,6 +758,8 @@ class SettingsApp:
     def _on_window_close_request(self, *_args) -> bool:
         self._stop_mic_test()
         self._stop_capture()
+        if self.setup.active:
+            self.setup.leave()
         if self.window:
             self.window.set_visible(False)
         return True
@@ -735,7 +806,8 @@ class SettingsApp:
         def _update():
             if self._loading_pbar is not None:
                 self._loading_pbar.set_fraction(pct / 100.0)
-                self._loading_pbar.set_visible(True)
+                self._loading_pbar.set_visible(pct > 0)
+            self.setup.refresh_engine()
             self._refresh_footer_status()
             return False
 
@@ -751,6 +823,7 @@ class SettingsApp:
         def _update():
             if self._loading_pbar is not None:
                 self._loading_pbar.set_visible(False)
+            self.setup.refresh_engine()
             self._refresh_footer_status()
             return False
 
@@ -781,7 +854,9 @@ class SettingsApp:
         body.append(self._hairline())
         body.append(self._build_behavior_section())
         body.append(self._hairline())
-        body.append(self._build_language_section())
+        self._language_slot = gtk.Box(orientation=gtk.Orientation.VERTICAL)
+        self._language_slot.append(self._build_language_section())
+        body.append(self._language_slot)
         body.append(self._hairline())
         body.append(self._build_system_section())
 
@@ -941,6 +1016,22 @@ class SettingsApp:
         row2.append(self._tiny_preview)
         sec.append(row2)
 
+        format_row = gtk.Box(spacing=12)
+        desc = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        desc.append(gtk.Label(label="Smart text formatting", xalign=0, css_classes=["row-title"]))
+        desc.append(gtk.Label(label="Spoken punctuation and line breaks in English, Hindi and Spanish.",
+                              xalign=0, wrap=True, css_classes=["row-sub"]))
+        format_row.append(desc)
+        self._formatting = gtk.Switch(active=streaming.smart_formatting, valign=gtk.Align.CENTER,
+                                      css_classes=["wispo-switch"])
+        self._formatting.set_tooltip_text(
+            "Try “new paragraph”, “question mark” or “faraz at gmail dot com” in Dictionary."
+        )
+        self._formatting.connect("notify::active", self._mark_dirty_check)
+        self._formatting.connect("notify::active", self._update_dict_playground)
+        format_row.append(self._formatting)
+        sec.append(format_row)
+
         def _on_live_toggled(toggle, _pspec):
             self._tiny_preview.set_sensitive(toggle.get_active())
             self._refresh_footer_status()
@@ -1015,6 +1106,7 @@ class SettingsApp:
 
     def _on_language_changed(self, *_args) -> None:
         self._refresh_tiny_pack()
+        self._update_dict_playground()
         self._refresh_footer_status()
 
     def _tiny_code(self) -> str:
@@ -1068,12 +1160,15 @@ class SettingsApp:
         self._tiny_download_bar.set_visible(True)
         self._tiny_info.set_text("Starting download…")
 
-        def done(message: str, dot_state: str = "ready"):
+        def done(message: str, dot_state: str = "ready", installed: bool = False):
             self._download_cancel_events.pop(key, None)
             button.set_sensitive(True)
             self._tiny_dropdown.set_sensitive(True)
             self._tiny_download_bar.set_visible(False)
             self._refresh_tiny_pack()
+            if installed and self._engine_state != "ready":
+                self._pack_needs_load = True
+            self._refresh_footer_status()
             self._show_transient_status(message, dot_state=dot_state)
             return False
 
@@ -1089,7 +1184,7 @@ class SettingsApp:
             except Exception as exc:
                 self._idle(done, f"Download failed: {exc}", "error")
             else:
-                self._idle(done, "Pack downloaded. Click Save to apply.", "dirty")
+                self._idle(done, "Language pack installed.", "ready", True)
 
         threading.Thread(target=work, name="wispo-language-pack", daemon=True).start()
 
@@ -1249,9 +1344,13 @@ class SettingsApp:
         body.add_css_class("page-body")
         body.set_hexpand(True)
 
-        body.append(self._build_input_device_section())
-        body.append(self._hairline())
-        body.append(self._build_level_section())
+        self._audio_slot = gtk.Box(orientation=gtk.Orientation.VERTICAL)
+        controls = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=16)
+        controls.append(self._build_input_device_section())
+        controls.append(self._hairline())
+        controls.append(self._build_level_section())
+        self._audio_slot.append(controls)
+        body.append(self._audio_slot)
 
         scroller.set_child(body)
         return scroller
@@ -2080,6 +2179,8 @@ class SettingsApp:
             self._dict_test_output.add_css_class("row-sub")
             self._dict_test_output.set_text("Output preview appears here.")
             return
+        if self._formatting.get_active():
+            raw = format_spoken(raw, self._tiny_code())
         result = DictionaryProcessor(self._dictionary_entries_list).process(raw)
         self._dict_test_output.remove_css_class("row-sub")
         self._dict_test_output.add_css_class("dict-repl")
@@ -2136,6 +2237,9 @@ class SettingsApp:
         gh_btn.connect("clicked", lambda *_args: self._open_url(GITHUB_REPO_URL))
         identity.append(gh_btn)
         body.append(identity)
+        setup = gtk.Button(label="Run setup again", halign=gtk.Align.START, css_classes=["btn-pill"])
+        setup.connect("clicked", self.setup.start)
+        body.append(setup)
 
         body.append(self._hairline())
 
@@ -2264,8 +2368,11 @@ class SettingsApp:
     # Settings Persistence
     # -------------------------------------------------------------------------
     def restore_settings(self, requested, restored) -> None:
-        if self._config != requested:
+        # The header and setup can independently save while the engine loads.
+        ui = dict(theme=self._config.theme, setup_complete=self._config.setup_complete)
+        if self._config != replace(requested, **ui):
             return
+        restored = replace(restored, **ui)
         self._config = restored
         self._hotkey_keys = restored.hotkey.keys
         self._render_hotkey_chips()
@@ -2296,10 +2403,10 @@ class SettingsApp:
             return None
         return code, candidates
 
-    def _save(self, *_args) -> None:
+    def _save(self, *_args) -> bool:
         selection = self._validated_language()
         if selection is None:
-            return
+            return False
         code, candidates = selection
         current = self._config
         new_config = replace(
@@ -2314,6 +2421,7 @@ class SettingsApp:
                 current.streaming,
                 tinyasr_live=self._tiny_live.get_active(),
                 preview=self._tiny_preview.get_active(),
+                smart_formatting=self._formatting.get_active(),
             ),
             audio=replace(current.audio, device=self._selected_audio_device),
             vad=replace(
@@ -2333,9 +2441,10 @@ class SettingsApp:
             set_autostart(autostart_enabled)
         except OSError as exc:
             self._show_transient_status(f"Could not save ({type(exc).__name__}).", dot_state="error", timeout_ms=5000)
-            return
+            return False
         old_asr = self._config.asr
         self._config = new_config
+        self._pack_needs_load = False
         self._saved_autostart = autostart_enabled
         if self._ptt_status_lbl:
             self._ptt_status_lbl.set_visible(False)
@@ -2343,13 +2452,14 @@ class SettingsApp:
         if self._on_save_config is None:
             self._refresh_footer_status()
             self._show_transient_status("Saved. Restart dictation to apply.", dot_state="ready")
-            return
-        self._on_save_config(new_config)
+            return True
         if old_asr != new_config.asr or self._engine_state != "ready":
             self.set_loading_progress(10, "Applying settings", "")
         else:
             self._refresh_footer_status()
             self._show_transient_status("Saved", dot_state="ready", timeout_ms=2200)
+        self._on_save_config(new_config)
+        return True
 
     def _idle(self, callback, *args) -> None:
         from gi.repository import GLib

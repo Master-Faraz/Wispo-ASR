@@ -164,23 +164,23 @@ def _print_final(text: str) -> None:
     print()
 
 
-def _inject_final(keyboard, text: str, dictionary) -> bool:
+def _inject_final(keyboard, text: str, dictionary=None, *, on_failure=None) -> bool:
     import logging
-
-    from wispo.injection.keymap import UnsupportedCharacter
-    from wispo.injection.portal import PortalError
 
     if not text or text.strip() in ("[BLANK_AUDIO]", "[blank_audio]"):
         logging.info("no speech heard to inject")
         return False
-    text = dictionary.process(text)
+    if dictionary is not None:
+        text = dictionary.process(text)
     try:
         keyboard.insert(text)
         logging.info("text injected successfully")
         return True
-    except (PortalError, UnsupportedCharacter) as exc:
+    except Exception as exc:
         # Injection errors can include characters from the user's dictation.
         logging.error("could not type the sentence (%s)", type(exc).__name__)
+        if on_failure is not None:
+            on_failure(text)
         return False
 
 

@@ -130,10 +130,10 @@ class PortalKeyboard(TextInjector):
             return
         if self._session is None or self._conn is None:
             self.open()
-        if needs_paste(text):
+        if needs_paste(text) or "\n" in text:
             try:
                 paste_text(text, self._paste_shortcut)
-            except PortalError:
+            except (PortalError, OSError, EOFError):
                 # A failed portal session must be reopened on the next phrase.
                 self.close()
                 raise
@@ -142,12 +142,11 @@ class PortalKeyboard(TextInjector):
             return
         try:
             self._do_insert(text)
-        except PortalError:
-            # Session may have been revoked upon screen lock or idle timeout.
-            # Reconnect using the stored restore token and retry once.
+        except (PortalError, OSError, EOFError):
+            # A failed reply cannot tell us how many keys reached the editor.
+            # Reconnect only on the next explicit request, never replay a prefix.
             self.close()
-            self.open()
-            self._do_insert(text)
+            raise
 
     def _paste_shortcut(self) -> None:
         # Do not retry a partially delivered paste. The editor could receive
@@ -178,7 +177,7 @@ class PortalKeyboard(TextInjector):
         finally:
             try:
                 self._notify(KEY_LEFTSHIFT, 0)
-            except PortalError:
+            except (PortalError, OSError, EOFError):
                 pass
 
     def close(self) -> None:
@@ -194,7 +193,7 @@ class PortalKeyboard(TextInjector):
                     interface="org.freedesktop.portal.Session",
                 )
                 _checked(conn, new_method_call(address, "Close"), timeout=5)
-        except PortalError:
+        except (PortalError, OSError, EOFError):
             pass
         finally:
             conn.close()

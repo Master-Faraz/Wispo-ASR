@@ -13,6 +13,7 @@ from wispo.audio.capture import AudioCapture
 from wispo.audio.sources import resolve_mic
 from wispo.audio.vad import EnergyVad
 from wispo.config import Config
+from wispo.processing.formatting import format_spoken
 
 
 @dataclass
@@ -275,6 +276,9 @@ class TranscriptionApp:
             audio = self._utterance
             phrase = self.engine.finalize(audio) if audio.size >= 0.3 * self.config.audio.sample_rate else ""
         self._reset_utterance()
+        if phrase and self.config.streaming.smart_formatting:
+            language = self.engine.last_language or self.config.asr.tinyasr_language
+            phrase = format_spoken(phrase, language)
         return Final(phrase, self.engine.last_audio_seconds, self.engine.last_infer_seconds) if phrase else None
 
     def _reset_utterance(self) -> None:

@@ -95,3 +95,20 @@ def test_key_pacing_accounts_for_portal_round_trips(keyboard, monkeypatch):
     keyboard.insert("abc")
     # Three intervals plus the safety release of Shift.
     assert clock[0] == pytest.approx(3 * 0.002 + 0.0006)
+
+
+def test_multiline_uses_one_paste_instead_of_return_keys(keyboard):
+    with patch("wispo.injection.portal.paste_text") as paste:
+        keyboard.insert("one\n\ntwo")
+    paste.assert_called_once_with("one\n\ntwo", keyboard._paste_shortcut)
+    keyboard._notify.assert_not_called()
+
+
+def test_partial_ascii_is_never_replayed_automatically(keyboard):
+    keyboard.open = Mock()
+    keyboard.close = Mock()
+    keyboard._notify.side_effect = [None, PortalError("failed"), None]
+    with pytest.raises(PortalError):
+        keyboard.insert("abc")
+    keyboard.close.assert_called_once()
+    keyboard.open.assert_not_called()

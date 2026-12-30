@@ -53,6 +53,11 @@ class AsrConfig:
 class StreamingConfig:
     tinyasr_live: bool = True
     preview: bool = False
+    smart_formatting: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.smart_formatting, bool):
+            raise ValueError("smart_formatting must be a boolean")
 
 
 @dataclass(frozen=True)
@@ -93,6 +98,14 @@ class Config:
     vad: VadConfig = VadConfig()
     dictionary: tuple[DictionaryEntry, ...] = ()
     hotkey: HotkeyConfig = HotkeyConfig()
+    theme: str = "light"
+    setup_complete: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.setup_complete, bool):
+            raise ValueError("setup_complete must be a boolean")
+        if self.theme not in ("light", "dark", "system"):
+            raise ValueError("theme must be light, dark or system")
 
 
 def _section(data: dict, name: str, cls):
@@ -135,6 +148,8 @@ def load_config(path: Path | None = None) -> Config:
         vad=_section(data, "vad", VadConfig),
         dictionary=_dictionary(data),
         hotkey=_hotkey(data),
+        theme=data.get("theme", "light"),
+        setup_complete=data.get("setup_complete", True),
     )
 
 
