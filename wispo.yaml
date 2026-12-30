@@ -12,10 +12,9 @@ asr:
   threads: 4
   language: en
   gpu_device: 0
-  tinyasr_language: auto
+  tinyasr_language: en
   tinyasr_candidates:
   - en
-  - hi
 streaming:
   chunk_ms: 1000
   overlap_ms: 250
