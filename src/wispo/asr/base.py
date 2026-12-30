@@ -1,25 +1,43 @@
-"""The ASR surface the rest of the app is allowed to call.
-
-Stage 2 and stage 3 add a hotkey and an optional LLM. Those layers call
-transcribe_chunk() and finalize(). They do not import whisper.cpp.
-"""
+"""Shared lifecycle for native speech recognition engines."""
 
 from __future__ import annotations
 
-from typing import Protocol
+from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
 
 class ASREngine(Protocol):
-    def start(self) -> None:
-        """Load the model once. Later recordings reuse it."""
+    model_path: Path
+    last_audio_seconds: float
+    last_infer_seconds: float
+
+    @property
+    def loaded(self) -> bool: ...
+
+    def start(self) -> None: ...
+    def warmup(self) -> None: ...
+    def system_info(self) -> str: ...
 
     def transcribe_chunk(self, audio: np.ndarray) -> str:
-        """Transcribe one window. The model stays loaded."""
+        """Recognize a window, or fresh samples for a streaming engine."""
 
     def finalize(self, audio: np.ndarray) -> str:
-        """Transcribe a finished utterance. Still does not unload the model."""
+        """Transcribe a complete recording without unloading the model."""
 
     def stop(self) -> None:
-        """End a recording. Must not unload the model."""
+        """Discard any recording state while keeping the model loaded."""
+
+    def close(self) -> None:
+        """Free all native resources."""
+
+
+@runtime_checkable
+class StreamingEngine(ASREngine, Protocol):
+    """Streaming engines own their transcript and receive each sample once."""
+
+    committed: str
+    partial: str
+
+    def finish_stream(self) -> str: ...

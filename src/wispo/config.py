@@ -14,6 +14,8 @@ from pathlib import Path
 
 import yaml
 
+from wispo.models import model_spec
+
 
 def project_root() -> Path:
     here = Path(__file__).resolve()
@@ -72,6 +74,15 @@ class AsrConfig:
     threads: int = 4
     language: str = "en"
     gpu_device: int = 0
+
+    @property
+    def effective_device(self) -> str:
+        # Keep the user's Whisper preference intact while TinyASR is active.
+        return "cpu" if self.backend == "tinyasr" else self.device
+
+    @property
+    def effective_quantization(self) -> str:
+        return "int4" if self.backend == "tinyasr" else self.quantization
 
 
 @dataclass(frozen=True)
@@ -197,8 +208,10 @@ def save_user_settings(
     asr = data.get("asr") or {}
     if not isinstance(asr, dict):
         raise TypeError("asr must be a mapping")
+    spec = model_spec(model)
+    asr["backend"] = spec.backend
     asr["model"] = model
-    asr["model_path"] = f"models/ggml-{model}.bin"
+    asr["model_path"] = str(spec.relative_path)
     if threads is not None:
         asr["threads"] = int(threads)
     if device is not None:

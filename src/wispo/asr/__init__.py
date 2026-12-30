@@ -1,1 +1,1 @@
-"""Speech-to-text pieces: device choice, windows, whisper, and text merge."""
+"""Local ASR engines, device selection and transcript handling."""

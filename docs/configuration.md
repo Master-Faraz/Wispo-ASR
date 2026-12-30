@@ -59,18 +59,20 @@ The app requests S16_LE from ALSA and converts frames to floating point internal
 
 | Key | Meaning | Current behavior |
 | --- | --- | --- |
-| `backend` | Backend label. | Stored in configuration, but current application code always constructs the `whisper_cpp` backend. Keep `whisper_cpp`. |
+| `backend` | Backend label. | Choose `whisper_cpp` for Whisper and Distil Whisper, or `tinyasr` for Telegram TinyASR. |
 | `model` | User-facing model name. | Used by the settings UI and when it updates `model_path`. It should match a downloaded model. |
-| `model_path` | Model file path, relative to the project root or absolute. | Must point to an existing GGML `.bin` model file at service/model startup. Under the packaged launcher, relative paths resolve beneath `~/.local/share/wispo/`. |
-| `device` | Inference selection. | `auto` picks SYCL when `sycl-ls` reports a Level Zero GPU, otherwise CPU (result is cached in `~/.local/state/wispo/device_cache.json` for 7 days to eliminate startup latency). `sycl` requires that GPU; `cpu` forces CPU selection, bypassing GPU memory bus contention entirely. |
-| `quantization` | Display label for the selected model. | Currently displayed by terminal tools but not passed as an inference option. The model file itself determines its quantization. |
-| `threads` | Whisper inference worker count. | Passed to the native bridge. Start with the default and benchmark before raising it. |
-| `language` | Whisper language code. | Passed to the native bridge; `en` is the checked-in value. |
+| `model_path` | Model file path, relative to the project root or absolute. | Use a GGML `.bin` for Whisper. For `tinyasr.en`, use `models/tinyasr/en-ru-uk.tzf` with `silero_vad.onnx` in the same directory. Under the packaged launcher, relative paths resolve beneath `~/.local/share/wispo/`. |
+| `device` | Saved Whisper device. | TinyASR always uses CPU. For Whisper, `auto` picks SYCL when `sycl-ls` reports a Level Zero GPU, otherwise CPU (result is cached in `~/.local/state/wispo/device_cache.json` for 7 days to eliminate startup latency). `sycl` requires that GPU; `cpu` forces CPU selection, bypassing GPU memory bus contention entirely. |
+| `quantization` | Display label for the selected model. | TinyASR always reports INT4. Whisper displays the saved value. The model file itself determines its quantization. |
+| `threads` | CPU inference worker count. | Passed to the native bridge. Start with the default and benchmark before raising it. |
+| `language` | Whisper language code. | Whisper uses this value. TinyASR currently recognizes English and keeps the Whisper setting unchanged. |
 | `gpu_device` | SYCL GPU index. | Passed when SYCL is used. Keep `0` unless `sycl-ls` shows multiple usable devices. |
 
 The settings UI recognizes the model catalogue in `src/wispo/models.py`. The download script can request other upstream `ggml-<name>.bin` paths, but a file downloaded outside the UI may not appear as a selectable catalogue entry.
 
 ## `streaming`
+
+These settings control Whisper previews. TinyASR uses its own streaming session.
 
 | Key | Meaning | Current behavior |
 | --- | --- | --- |
@@ -127,4 +129,4 @@ It is replacement post-processing, not model training, a prompt, or a decoding-t
 
 ## Applying changes
 
-Saving from the settings UI queues a configuration update. When not recording, the service can update its dictionary, VAD values, microphone source, and shortcut. Changing model name/path triggers a reload. The implementation does not currently reload every ASR or streaming field in place, so restart the desktop service after editing `wispo.yaml` manually or after changing threads, device mode, language, GPU index, or streaming values.
+Saving from the settings UI queues a configuration update. When not recording, the service can update its dictionary, VAD values, microphone source, and shortcut. Changes to the ASR configuration trigger a reload, including model, backend, threads, device, language and GPU index. Restart after manual YAML edits or changes to the Whisper streaming window settings.

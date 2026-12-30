@@ -2,7 +2,7 @@
 
 > **Alpha — actively developed.** Core dictation works and is used daily. Many planned features are not yet implemented.
 
-Local, push-to-talk speech dictation for Linux. Hold a key, speak, release — Wispo records from your microphone, transcribes speech with a local `whisper.cpp` model, and types the finished text into whatever application you are focused on through the XDG RemoteDesktop portal.
+Local, push-to-talk speech dictation for Linux. Hold a key, speak, release — Wispo records from your microphone, transcribes speech locally with Whisper, Distil Whisper or TinyASR, and types the finished text into whatever application you are focused on through the XDG RemoteDesktop portal.
 
 I built Wispo for my own use case because Whisper Flow isn't officially available on Linux, and the open-source alternatives I tried didn't perform as well as I wanted on my Intel integrated GPU.
 
@@ -38,7 +38,7 @@ Wispo is built for local, hold-to-talk dictation on a Linux desktop, with Intel 
 
 The current scope is deliberately narrow:
 
-- local Whisper inference through `whisper.cpp`;
+- local Whisper and Distil Whisper inference through `whisper.cpp`, plus Telegram TinyASR on CPU
 - Linux input-event hotkeys and the XDG RemoteDesktop portal;
 - GTK4 desktop configuration and feedback;
 - Intel SYCL or CPU runtime selection from the current native build. NPU acceleration is planned, but not implemented.
@@ -72,7 +72,7 @@ NPU, CUDA, and Vulkan backends are not implemented in this repository.
 
 #### Quick install (offline tarball)
 
-The release archive is an offline **Linux x86_64** bundle. It includes Wispo, `whisper.cpp`/GGML libraries, and a locked offline wheelhouse for `jeepney`, NumPy, Pillow, psutil, and PyYAML. The installer never contacts PyPI.
+The release archive is an offline **Linux x86_64** bundle. It includes Wispo, TinyASR and `whisper.cpp`/GGML libraries, and a locked offline wheelhouse for `jeepney`, NumPy, Pillow, psutil, and PyYAML. The installer never contacts PyPI.
 
 Before installing, provide the host components that cannot be safely bundled: the matching Python runtime and venv support, GTK/PyGObject, audio libraries, and Intel oneAPI runtime. On Debian/Ubuntu:
 
@@ -113,8 +113,8 @@ sudo /opt/wispo/uninstall.sh
 - **Local inference**: Audio capture, voice activity detection, and speech transcription run on your machine. Wispo does not send microphone audio or transcripts to a remote transcription service.
 - **Local logs and optional network requests**: The desktop service writes diagnostic logs, including final transcripts, to `~/.local/state/wispo/service.log`. Model downloads contact the configured Hugging Face / ggml repositories; an explicit `wispo update` or Settings update check contacts GitHub Releases. Neither sends microphone audio or transcripts.
 - Reads a configurable hold-to-talk chord from Linux input devices (the Copilot key by default).
-- Captures 16 kHz mono audio through ALSA (including PipeWire's ALSA plugin), runs voice activity detection, and sends speech frames through a sliding window to whisper.cpp.
-- On key release, re-transcribes the full utterance, applies the configured replacement dictionary, and injects the final text into the focused application via the XDG RemoteDesktop portal.
+- Captures 16 kHz mono audio through ALSA, including PipeWire's ALSA plugin. CLI previews use overlapping windows for Whisper and a continuous stream for TinyASR.
+- On key release, the desktop service transcribes the recording, applies the configured replacement dictionary, and injects the final text into the focused application via the XDG RemoteDesktop portal.
 - Provides a GTK4 settings window, a click-through recording HUD, a desktop launcher entry, and a D-Bus status item.
 
 The desktop portal may prompt for keyboard permission before Wispo can inject keystrokes. It can prompt again after permission is revoked or a portal session cannot be restored.
@@ -129,7 +129,7 @@ Wispo is a Linux desktop application.
 > The installation guide uses Debian/Ubuntu `apt` packages. On other distributions (Fedora, Arch, openSUSE), use the equivalent packages for your system.
 >
 > ⚠️ **Build-Time vs. Runtime Note**:
-> Wispo compiles whisper.cpp and the native wrapper library `libwispo_asr.so` using Intel's SYCL toolchain (`icpx` and `oneMKL`). Therefore, **Intel oneAPI is currently a build-time requirement for all source builds**, regardless of whether you select GPU or CPU at runtime. After a successful build, `asr.device: sycl` requests the Level Zero GPU path, while `asr.device: cpu` selects the CPU path. A compiler-agnostic pure CPU build is not implemented.
+> Whisper and Distil Whisper use the Intel oneAPI build of `libwispo_asr.so` for both CPU and SYCL inference. [TinyASR](#telegram-tinyasr) runs on CPU and builds independently with Git and a Rust 2024 compiler.
 
 **Prerequisites:**
 
@@ -219,7 +219,7 @@ icpx --version   # should print the DPC++ compiler version
 sycl-ls          # should list your Arc GPU under [level_zero:gpu]
 ```
 
-> **CPU runtime note:** If you intend to select the CPU path (`asr.device: cpu`), `icpx --version` must work for compilation but a Level Zero GPU is not required for runtime selection. Test an actual transcription on the target machine after building. For GPU acceleration, verify that your Arc GPU is listed under `[level_zero:gpu]`.
+> **Whisper CPU runtime note:** If you intend to select the CPU path (`asr.device: cpu`), `icpx --version` must work for compilation but a Level Zero GPU is not required for runtime selection. Test an actual transcription on the target machine after building. For GPU acceleration, verify that your Arc GPU is listed under `[level_zero:gpu]`.
 
 ### Step 7 — Install `uv` and create the Python environment
 
@@ -259,6 +259,7 @@ Model files are stored in `models/` and are ignored by Git. Installed packages s
 
 | Model                 | Size    | Recommended use                  |
 | --------------------- | ------- | -------------------------------- |
+| `tinyasr.en`          | 35 MB   | Telegram TinyASR, English on CPU |
 | `tiny.en`             | 75 MB   | Small English model              |
 | `base.en`             | 142 MB  | Compact English model            |
 | `small.en`            | 466 MB  | Checked-in configuration default |
@@ -271,6 +272,26 @@ Model files are stored in `models/` and are ignored by Git. Installed packages s
 | `distil-large-v3.5`   | 1.45 GB | Distilled large v3.5 model       |
 
 The settings window lists these models and can download them. `small.en` is the checked-in default; choose a model after validating accuracy and latency on your own hardware.
+
+### Telegram TinyASR
+
+In **Settings → Model**, download and select **tinyasr.en**, then click **Save**. Wispo uses CPU and disables the GPU controls. Switching to Whisper or Distil Whisper restores your saved compute device, GPU index and language. A switch waits for the current recording to finish.
+
+Source checkouts need [Git and a Rust 2024 compiler](https://github.com/dkaraush/tinyasr) to build the native library once. The release packages include the library. To build and download from a checkout, run
+
+```bash
+bash scripts/build_tinyasr.sh
+bash scripts/download_model.sh tinyasr.en
+```
+
+Wispo verifies and unpacks the [Telegram model and Silero voice detector](https://huggingface.co/TelegramMessenger/TinyASR) into `models/tinyasr/`. This integration uses English and INT4. For a manual configuration, change these fields under `asr` and leave the other preferences in place.
+
+```yaml
+asr:
+  backend: tinyasr
+  model: tinyasr.en
+  model_path: models/tinyasr/en-ru-uk.tzf
+```
 
 ---
 
@@ -447,7 +468,7 @@ hotkey:
   keys: [copilot]
 ```
 
-> **Note:** The background service can apply dictionary, VAD, microphone, and shortcut changes while running. If you change hardware compute devices (`sycl` / `cpu`), threads, model, or language, restart `wispo.service` to apply changes cleanly.
+The desktop service applies model, device, language and thread changes saved through its Settings window between recordings. Restart the service after manual YAML edits.
 
 See [the configuration reference](docs/configuration.md) for all options and tuning guidance.
 

@@ -81,6 +81,8 @@ cp "${PAYLOAD_DIR}/LICENSE" "${TARGET_DIR}/" 2>/dev/null || true
 cp "${PAYLOAD_DIR}/requirements-runtime.txt" "${TARGET_DIR}/"
 cp -a "${PAYLOAD_DIR}/wheels" "${TARGET_DIR}/"
 
+cp "${PAYLOAD_DIR}/native/build/libtinyasr.so" "${PAYLOAD_DIR}/native/build/TinyASR-LICENSE" "${TARGET_DIR}/native/build/"
+
 # Copy the native wrapper and its bundled whisper.cpp/ggml libraries.
 if [ -f "${PAYLOAD_DIR}/native/build/libwispo_asr.so" ]; then
     cp "${PAYLOAD_DIR}/native/build/libwispo_asr.so" "${TARGET_DIR}/native/build/"

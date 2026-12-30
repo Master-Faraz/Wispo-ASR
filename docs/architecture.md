@@ -10,12 +10,12 @@ flowchart LR
     Service --> Session["TranscriptionApp"]
     Mic["ALSA capture\nPipeWire ALSA plugin optional"] --> Capture["AudioCapture\n16 kHz / mono / S16_LE"]
     Capture --> Session
-    Session --> VAD["EnergyVad\nRMS + one-pole high-pass"]
-    VAD --> Ring["AudioRing\npre-roll"]
-    Ring --> Chunker["SlidingChunker\nrolling windows"]
-    Chunker --> Engine["WhisperCppEngine\nctypes -> libwispo_asr.so"]
+    Session --> Factory["ASR engine selection"]
+    Factory --> Engine["WhisperCppEngine\nctypes → libwispo_asr.so"]
+    Factory --> Tiny["TinyASREngine\nctypes → libtinyasr.so on CPU"]
+    Tiny --> Final["final utterance transcript"]
     Engine --> Whisper["whisper.cpp\nSYCL or CPU mode"]
-    Whisper --> Final["final utterance transcript"]
+    Whisper --> Final
     Final --> Dictionary["DictionaryProcessor"]
     Dictionary --> Portal["XDG RemoteDesktop portal\nNotifyKeyboardKeycode"]
     Portal --> Focused["focused application"]
@@ -32,7 +32,7 @@ flowchart LR
 - A second service invocation asks the running service to present its settings window instead of starting another listener.
 - Closing settings hides the window. The explicit **Quit** action requests shutdown, stops the listener, closes status integration, and closes the HUD.
 - `wispo.settings` runs the settings UI alone. `wispo transcribe` and `wispo benchmark` are the terminal audio and latency evaluation entry points. `wispo update` checks GitHub Releases for new binary distributions.
-- The offline Linux tarball creates `/opt/wispo/venv` from its checked, bundled wheelhouse. `/usr/bin/wispo` uses that venv when it exists; Debian packages use distribution-provided Python dependencies. Both expose bundled `whisper.cpp`/GGML libraries and set `WISPO_DATA_DIR` to the user's XDG data directory.
+- The offline Linux tarball creates `/opt/wispo/venv` from its checked, bundled wheelhouse. `/usr/bin/wispo` uses that venv when it exists; Debian packages use distribution-provided Python dependencies. Both include TinyASR and `whisper.cpp`/GGML libraries and set `WISPO_DATA_DIR` to the user's XDG data directory.
 
 The service creates files outside the checkout:
 
@@ -53,25 +53,25 @@ The default configuration currently uses `copilot`. Supported names and key-code
 
 ### Segmentation and streaming transcripts
 
-`TranscriptionApp` owns the state of one recording session:
+The desktop service uses `force_speech=True` and `transcribe=False`. It buffers microphone frames, updates the HUD and sends the complete recording to the active engine on release. TinyASR processes it in blocks through its full-context file API with Silero voice detection.
 
-1. It reads microphone frames and maintains an unfiltered pre-roll ring buffer.
-2. `EnergyVad` runs a one-pole high-pass copy of each frame through an RMS/noise-floor gate. The raw samples, not the filtered samples, go to Whisper.
-3. On speech onset, it prepends the pre-roll frames and feeds speech to `SlidingChunker`.
-4. Each `chunk_ms` of new audio produces a rolling window whose maximum length is `length_ms`. Consecutive windows therefore overlap.
-5. `TranscriptAccumulator` merges textual overlap from intermediate Whisper calls.
-6. On release or after VAD ends speech, the app re-transcribes the complete utterance when it is at most 30 seconds. Longer recordings rely on accumulated windows plus the final tail.
+For live previews, `wispo transcribe` uses the selected engine's streaming strategy.
 
-In hold-to-talk operation, the service passes `force_speech=True` and `transcribe=False` while recording. Only RMS audio energy is computed to drive the HUD waveform bars, keeping the GPU and shared memory bus idle while the user speaks. When the key is released, the complete utterance is transcribed in a single high-accuracy pass.
+- Whisper and Distil Whisper use `SlidingChunker` to produce overlapping windows. `TranscriptAccumulator` merges the text from successive windows.
+- TinyASR receives each new frame once. It appends committed words and replaces partial text as recognition progresses. Release drains any remaining frames and finishes the native session. The model stays loaded for the next recording.
 
 ### Power management and system suspend/resume
 
 `wispo.service` subscribes to `org.freedesktop.login1.Manager.PrepareForSleep` on the system D-Bus:
 
 - **Before Suspend (`about_to_sleep=True`)**: The service pauses audio capture, resets hotkey listeners, and closes the active ASR engine context (`app.engine.close()`).
-- **On Resume (`about_to_sleep=False`)**: Because Intel Level Zero device handles, command queues, and device USM allocations do not survive Linux S0ix / modern standby, the service automatically re-initializes the Whisper engine and Level Zero context (`app.reload_model`), preventing kernel GPU hangs (`i915`) upon wake.
+- On resume, `app.reload_model` reopens the selected engine. This recreates Level Zero resources for GPU inference.
 
 ### Native inference
+
+`wispo.asr.factory.create_engine` returns an engine and its effective device together. TinyASR always uses CPU, even when the saved Whisper preference requires SYCL. The service closes the current engine before loading the replacement and attempts to restore the previous model on failure.
+
+`TinyASREngine` uses the v10 C API built by `scripts/build_tinyasr.sh`. The downloader checks the compressed English language pack and Silero VAD against pinned SHA256 hashes and unpacks both before marking the model installed.
 
 `WhisperCppEngine` is a Python `ctypes` wrapper around `native/wispo_asr.cpp`, which exposes a small C ABI over `whisper.cpp`. It loads model weights once, warms the engine with a silent inference, and keeps the Whisper context resident between utterances.
 
@@ -136,19 +136,19 @@ hotkey released
 system suspend (PrepareForSleep true)
   -> stop active recording / hide HUD
   -> stop audio capture
-  -> close ASR engine Level Zero context
+  -> close the active engine
 
 system resume (PrepareForSleep false)
-  -> re-initialize Whisper engine and Level Zero queues
+  -> reload the selected engine and device
   -> request hotkey FD refresh
   -> resume idle listener
 ```
 
-Configuration updates are read from the settings queue between recordings. Dictionary, VAD, microphone, and hotkey changes can be updated in place; a model-name/path change reloads the native model. Other runtime changes should be validated by restarting the service.
+Configuration updates are read from the settings queue between recordings. Dictionary, VAD, microphone and hotkey changes apply in place. Changes to the ASR configuration reload the engine with the new settings.
 
 ## Limits worth knowing
 
-- The final-pass strategy limits full-utterance transcription to 30 seconds.
+- Whisper preview windows use a 30-second final-pass threshold. TinyASR uses native segmentation.
 - The model, native library, and `whisper.cpp` revision must remain mutually compatible.
 - A GPU result is detected from `sycl-ls`; actual performance and successful execution remain machine- and driver-dependent.
 - Setting `asr.device: cpu` bypasses GPU memory bandwidth contention entirely for Intel Arc systems experiencing display driver latency.

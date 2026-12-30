@@ -18,8 +18,8 @@ import numpy as np
 import psutil
 
 from wispo.application import Final, Partial, TranscriptionApp
-from wispo.asr.device import select_device
-from wispo.asr.whisper_cpp import WhisperCppEngine
+from wispo.asr.factory import create_engine
+from wispo.asr.whisper_cpp import ensure_intel_runtime
 from wispo.config import load_config
 from wispo.metrics import (
     cpu_model,
@@ -47,6 +47,8 @@ def transcribe_main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     config = load_config(args.config)
+    if config.asr.backend == "whisper_cpp":
+        ensure_intel_runtime()
     if args.device:
         config = _with_device(config, args.device)
 
@@ -61,7 +63,7 @@ def transcribe_main(argv: list[str] | None = None) -> int:
     if app.device.use_gpu:
         print("Inference: Intel Arc GPU through whisper.cpp SYCL. The model stays on the GPU.")
     else:
-        print("Inference: whisper.cpp CPU.")
+        print(f"Inference: {config.asr.backend} CPU.")
     print()
     if args.inject:
         from wispo.injection.portal import PortalError, PortalKeyboard
@@ -116,9 +118,7 @@ def transcribe_main(argv: list[str] | None = None) -> int:
                     print()
                     print("Recording...")
                 event = app.read_once(force_speech=True, transcribe=True)
-                # Partials are how the live GPU path stays current. They are
-                # printed in the terminal tool only. --inject types the final
-                # sentence and nothing earlier.
+                # The terminal shows live previews. --inject types only the final text.
                 if keyboard is None and isinstance(event, Partial) and event.text:
                     print(f"[partial] {event.text}", flush=True)
             elif recording:
@@ -145,6 +145,7 @@ def transcribe_main(argv: list[str] | None = None) -> int:
         if hold is not None:
             hold.stop()
         app.capture.stop()
+        app.engine.close()
         if overview is not None:
             overview.stop()
         if keyboard is not None:
@@ -188,36 +189,30 @@ def benchmark_main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     config = load_config(args.config)
+    if config.asr.backend == "whisper_cpp":
+        ensure_intel_runtime()
     if args.device:
         config = _with_device(config, args.device)
-    device = select_device(config.asr.device)
     wav_path = args.wav or (
         config.resolve("third_party/whisper.cpp/samples/jfk.wav")
     )
     audio = read_wav(wav_path)
 
     idle_rss = process_rss_mb()
-    engine = WhisperCppEngine(
-        model_path=config.resolve(config.asr.model_path),
-        use_gpu=device.use_gpu,
-        gpu_device=config.asr.gpu_device,
-        threads=config.asr.threads,
-        language=config.asr.language,
-    )
+    engine, device = create_engine(config)
     load_started = time.perf_counter()
     engine.start()
     load_seconds = time.perf_counter() - load_started
     model_rss = process_rss_mb()
 
-    gpu_before = sample_gpu()
+    gpu_before = sample_gpu() if device.use_gpu else None
     cpu = psutil.Process()
     cpu.cpu_percent(interval=None)
     infer_started = time.perf_counter()
     text = engine.finalize(audio)
     infer_seconds = time.perf_counter() - infer_started
     cpu_percent = cpu.cpu_percent(interval=None)
-    gpu_after = sample_gpu()
-    busy = gpu_busy_percent(gpu_before, gpu_after, infer_seconds * 1000.0)
+    busy = gpu_busy_percent(gpu_before, sample_gpu(), infer_seconds * 1000.0) if gpu_before else None
     audio_seconds = audio.size / config.audio.sample_rate
     rtf = infer_seconds / audio_seconds if audio_seconds else 0.0
 
@@ -226,21 +221,25 @@ def benchmark_main(argv: list[str] | None = None) -> int:
     print()
     print("Hardware")
     print(f"CPU: {cpu_model()}")
-    print(f"GPU: {device.name}")
+    if device.use_gpu:
+        print(f"GPU: {device.name}")
     print(f"RAM: {ram_total_gb():.0f} GB")
     print()
     print(f"Model: {config.asr.model}")
-    print("Backend: whisper.cpp")
+    print(f"Backend: {config.asr.backend}")
     print(f"Device: {device.label}")
-    print(f"Quantization: {config.asr.quantization}")
+    print(f"Quantization: {config.asr.effective_quantization}")
     print()
     print(f"Model load:       {load_seconds:.2f} s")
     print(f"Idle RAM:         {idle_rss:.0f} MB")
     print(f"Model RAM:        {max(0.0, model_rss - idle_rss):.0f} MB")
     print(f"Peak RAM:         {peak_rss_mb():.0f} MB")
-    print("GPU memory:       shared with system RAM")
+    if device.use_gpu:
+        print("GPU memory:       shared with system RAM")
     print(f"CPU utilization:  {cpu_percent:.0f} %")
-    if busy is None:
+    if not device.use_gpu:
+        print("GPU utilization:  disabled")
+    elif busy is None:
         print("GPU utilization:  unavailable")
     else:
         print(f"GPU utilization:  {busy:.0f} %")
@@ -252,6 +251,7 @@ def benchmark_main(argv: list[str] | None = None) -> int:
     print(text or "(empty)")
     print()
     print(engine.system_info().strip())
+    engine.close()
     return 0
 
 
@@ -279,10 +279,10 @@ def read_wav(path: Path) -> np.ndarray:
 def _print_banner(app: TranscriptionApp) -> None:
     print("Wispo Transcription Engine")
     print()
-    print(f"Backend: {app.device.label}")
+    print(f"Backend: {app.config.asr.backend}")
     print(f"Device: {app.device.name}")
     print(f"Model: {app.config.asr.model}")
-    print(f"Quantization: {app.config.asr.quantization}")
+    print(f"Quantization: {app.config.asr.effective_quantization}")
     print()
 
 

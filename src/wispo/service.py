@@ -14,6 +14,7 @@ settings window instead of starting another listener.
 
 from __future__ import annotations
 
+import html
 import logging
 import os
 import queue
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from jeepney import DBusAddress, new_method_call
@@ -44,6 +46,11 @@ def main(argv: list[str] | None = None) -> int:
     if _already_running():
         _call("OpenSettings")
         return 0
+    # Prepare shared-library paths before GTK and the listener start. A later
+    # switch from TinyASR to Whisper must never restart a running service.
+    from wispo.asr.whisper_cpp import ensure_intel_runtime
+
+    ensure_intel_runtime()
     install_desktop_entry(
         sys.executable,
         str(project_root()),
@@ -214,6 +221,7 @@ def _listen(
             status.set_state("processing")
         logging.info("loading and warming up the model")
 
+        load_error = None
         if app.engine.model_path.is_file():
             stop_ticker = threading.Event()
 
@@ -225,6 +233,8 @@ def _listen(
                     (82, 2.0, "Warming Up Pipeline...", "Running dummy inference pass"),
                     (94, 1.5, "Priming Audio Pipeline...", "Testing microphone capture"),
                 ]
+                if not app.device.use_gpu:
+                    del stages[1:3]
                 pct = 10
                 if settings is not None:
                     settings.set_loading_progress(pct, "Starting Engine...", "Initializing runtime")
@@ -245,8 +255,10 @@ def _listen(
 
             try:
                 app.load_model(warmup=True)
-            except FileNotFoundError as exc:
-                logging.warning("model not found at startup (%s); waiting for download in Settings", exc)
+            except (OSError, RuntimeError) as exc:
+                app.engine.close()
+                load_error = str(exc)
+                logging.warning("model unavailable at startup (%s)", exc)
             finally:
                 stop_ticker.set()
                 ticker_thread.join(timeout=0.5)
@@ -268,6 +280,9 @@ def _listen(
                 app.device.name,
                 app.device.label,
             )
+        elif settings is not None and load_error:
+            settings.set_loading_progress(0, "Load failed", "Check the selected model")
+            settings._idle(settings._status_label.set_text, load_error)
         elif settings is not None:
             settings.set_loading_progress(
                 0,
@@ -316,10 +331,7 @@ def _listen(
                     if was_loaded:
                         logging.info("system resumed from suspend; reinitializing ASR engine")
                         try:
-                            app.reload_model(
-                                model_name=config.asr.model,
-                                model_path=config.resolve(config.asr.model_path),
-                            )
+                            app.reload_model(config)
                             if settings is not None:
                                 settings.set_model_loaded(f"{app.device.name} • {config.asr.model}")
                             logging.info("ASR engine reinitialized successfully")
@@ -393,11 +405,7 @@ def _listen(
                                 logging.exception("failed to update hotkey chord")
 
                         # 5. Model update (also handles initial load after downloading a missing default model)
-                        if (
-                            not app.engine.loaded
-                            or new_config.asr.model != config.asr.model
-                            or new_config.asr.model_path != config.asr.model_path
-                        ):
+                        if not app.engine.loaded or new_config.asr != config.asr:
                             if status is not None:
                                 status.set_state("processing")
                             try:
@@ -405,22 +413,22 @@ def _listen(
                                     if settings is not None:
                                         settings.set_loading_progress(pct, title, subtitle)
 
-                                app.reload_model(
-                                    model_name=new_config.asr.model,
-                                    model_path=new_config.resolve(new_config.asr.model_path),
-                                    on_progress=_report_progress,
-                                )
+                                app.reload_model(new_config, on_progress=_report_progress)
                                 if settings is not None:
                                     settings.set_model_loaded(f"{app.device.name} • {new_config.asr.model}")
                                 logging.info("model reloaded: %s", new_config.asr.model)
                             except Exception as exc:
                                 logging.exception("failed to reload model %s", new_config.asr.model)
+                                new_config = replace(new_config, asr=config.asr)
                                 if settings is not None:
                                     settings._idle(
                                         settings._status_label.set_markup,
-                                        f"<span font_size='8.5pt' color='#f87171'>● Failed to load model: {exc}</span>",
+                                        f"<span font_size='8.5pt' color='#f87171'>● Failed to load model: {html.escape(str(exc))}</span>",
                                     )
-                                    settings.set_model_loaded(f"{app.device.name} • {config.asr.model}")
+                                    if app.engine.loaded:
+                                        settings.set_model_loaded(f"{app.device.name} • {config.asr.model}")
+                                    else:
+                                        settings.set_loading_progress(0, "Load failed", "Select another model")
                             finally:
                                 if status is not None:
                                     status.set_state("idle")
@@ -481,6 +489,7 @@ def _listen(
         if hold is not None:
             hold.stop()
         app.capture.stop()
+        app.engine.close()
         if overview is not None:
             overview.stop()
         keyboard.close()

@@ -36,6 +36,10 @@ if [ ! -f "native/build/libwispo_asr.so" ]; then
     exit 1
 fi
 
+if [ ! -f native/build/libtinyasr.so ] || [ ! -f native/build/TinyASR-LICENSE ] || [ scripts/build_tinyasr.sh -nt native/build/libtinyasr.so ]; then
+    bash scripts/build_tinyasr.sh
+fi
+
 WHISPER_LIBRARY="$(find third_party/whisper.cpp/build-sycl -type f -name 'libwhisper.so*' -print -quit)"
 if [ -z "${WHISPER_LIBRARY}" ]; then
     echo "Error: whisper.cpp shared libraries were not found under build-sycl." >&2
@@ -50,7 +54,7 @@ fi
 copy_native_runtime() {
     local destination="$1"
     mkdir -p "${destination}/build" "${destination}/lib"
-    cp -a native/build/libwispo_asr.so "${destination}/build/"
+    cp -a native/build/libwispo_asr.so native/build/libtinyasr.so native/build/TinyASR-LICENSE "${destination}/build/"
     cp -a "${WHISPER_RUNTIME_DIR}"/libwhisper.so* "${destination}/lib/"
     cp -a "${WHISPER_RUNTIME_DIR}"/libggml*.so* "${destination}/lib/"
 }

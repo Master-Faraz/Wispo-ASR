@@ -3,6 +3,10 @@ set -euo pipefail
 
 MODEL="${1:-small.en}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "$MODEL" == "tinyasr.en" ]]; then
+  cd "$ROOT"
+  exec uv run python -c 'from wispo.models import download_model; print(download_model("tinyasr.en"))'
+fi
 TARGET_DIR="$ROOT/models"
 TARGET_FILE="$TARGET_DIR/ggml-${MODEL}.bin"
 

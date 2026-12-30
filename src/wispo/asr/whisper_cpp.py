@@ -52,7 +52,7 @@ def _intel_lib_dirs() -> list[str]:
     return found
 
 
-def _ensure_intel_runtime() -> None:
+def ensure_intel_runtime() -> None:
     current = [part for part in os.environ.get("LD_LIBRARY_PATH", "").split(":") if part]
     missing = [path for path in _intel_lib_dirs() if path not in current]
     if not missing:
@@ -63,9 +63,6 @@ def _ensure_intel_runtime() -> None:
     # sys.executable is an absolute path even when invoked as bare `python3`.
     executable = sys.executable or sys.orig_argv[0]
     os.execvp(executable, sys.orig_argv)
-
-
-_ensure_intel_runtime()
 
 
 class WhisperCppEngine:

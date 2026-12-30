@@ -21,11 +21,12 @@ from pathlib import Path
 import numpy as np
 
 from wispo.asr.device import select_device
+from wispo.asr.tinyasr import library_path as tinyasr_library_path
 from wispo.audio.capture import AudioCapture
 from wispo.audio.sources import _node_name, parse_wpctl_sources, resolve_mic
 from wispo.config import DictionaryEntry, config_path, load_config, save_user_settings
 from wispo.hotkey.linux import capture_chord, format_chord
-from wispo.models import CATALOG, DEFAULT_MODEL, download_model, installed_models, model_path
+from wispo.models import CATALOG, DEFAULT_MODEL, TINYASR_MODEL, download_model, installed_models
 from wispo.processing.dictionary import DictionaryProcessor
 
 # Helper to escape any text for Pango markup
@@ -45,6 +46,17 @@ def _format_bytes(bytes_count: int) -> str:
 
 # Rich metadata verified from whisper.cpp and distil-whisper official benchmarks
 MODEL_METADATA: dict[str, dict] = {
+    TINYASR_MODEL: {
+        "title": "TinyASR",
+        "subtitle": "Telegram TinyASR · English dictation on CPU",
+        "desc": "Offline INT4 English recognition with built-in voice detection. Wispo keeps your hardware and language preferences for Whisper.",
+        "disk_size": "39 MiB",
+        "size_str": "35 MB",
+        "ram_str": "~120 MiB",
+        "lang": "English",
+        "best_for": "CPU dictation",
+        "tag": "CPU",
+    },
     "tiny.en": {
         "title": "tiny.en",
         "subtitle": "Fastest, good for clean audio.",
@@ -281,7 +293,7 @@ class SettingsApp:
         self._on_quit = on_quit
         self._on_save_config = on_save_config
         self._config = load_config()
-        self._device = select_device(self._config.asr.device)
+        self._device = select_device(self._config.asr.effective_device)
         self._selected_model_name = self._config.asr.model
         self._hotkey_keys = tuple(self._config.hotkey.keys)
         self._dictionary_entries_list = list(self._config.dictionary)
@@ -399,7 +411,7 @@ class SettingsApp:
         # Engine status card state
         self._engine_state = "ready"
         self._engine_title = "Loading Engine..."
-        self._engine_sub = "Compiling GPU shaders"
+        self._engine_sub = "Initializing transcription"
         self._engine_ready_sub = f"{self._device.name} • {self._config.asr.model}"
         self._engine_stack = None
         self._status_dot = None
@@ -585,6 +597,7 @@ class SettingsApp:
         window.set_child(root_hbox)
 
         # Initialize inspector with currently selected model
+        self._sync_backend_controls()
         self._update_inspector(self._selected_model_name)
         return window
 
@@ -2199,10 +2212,12 @@ class SettingsApp:
         vbox.append(self._build_hw_device_card())
 
         # 4. Card: Performance & Latency Profiles
-        vbox.append(self._build_hw_latency_card())
+        self._hw_latency_card = self._build_hw_latency_card()
+        vbox.append(self._hw_latency_card)
 
         # 5. Card: Spoken Language Selection
-        vbox.append(self._build_hw_language_card())
+        self._hw_language_card = self._build_hw_language_card()
+        vbox.append(self._hw_language_card)
 
         scroller.set_child(vbox)
         return scroller
@@ -2219,8 +2234,8 @@ class SettingsApp:
         t_col = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         t = gtk.Label(label="Processor & CPU Threads", xalign=0)
         t.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Processor &amp; CPU Threads</span>")
-        s = gtk.Label(label="Adjust parallel compute threads used for Whisper matrix inference.", xalign=0)
-        s.set_markup("<span font_size='8.5pt' alpha='55%'>Adjust parallel compute threads used for Whisper matrix inference.</span>")
+        s = gtk.Label(label="Choose how many CPU threads the transcription engine can use.", xalign=0)
+        s.set_markup("<span font_size='8.5pt' alpha='55%'>Choose how many CPU threads the transcription engine can use.</span>")
         t_col.append(t)
         t_col.append(s)
         hdr.append(t_col)
@@ -2256,7 +2271,7 @@ class SettingsApp:
 
         help_lbl = gtk.Label(xalign=0, wrap=True)
         help_lbl.set_markup(
-            f"<span font_size='8pt' alpha='50%'>Specifies how many CPU cores Whisper uses for parallel matrix computation. For best responsiveness without freezing your system, we recommend setting this to 2 less than your total logical cores. Detected on your PC: {num_cores} logical cores.</span>"
+            f"<span font_size='8pt' alpha='50%'>Specifies how many CPU cores Wispo uses for parallel matrix computation. For best responsiveness without freezing your system, we recommend setting this to 2 less than your total logical cores. Detected on your PC: {num_cores} logical cores.</span>"
         )
         thread_box.append(help_lbl)
         card.append(thread_box)
@@ -2293,7 +2308,7 @@ class SettingsApp:
         t = gtk.Label(label="Compute Device & Acceleration", xalign=0)
         t.set_markup("<span font_weight='700' font_size='11pt' color='#ffffff'>Compute Device &amp; Acceleration</span>")
         s = gtk.Label(label="Choose between automatic device selection, dedicated GPU offloading, or safe CPU fallback.", xalign=0)
-        s.set_markup("<span font_size='8.5pt' alpha='55%'>Choose between automatic device selection, dedicated GPU offloading, or safe CPU fallback.</span>")
+        self._hw_device_subtitle = s
         t_col.append(t)
         t_col.append(s)
         hdr.append(t_col)
@@ -2302,7 +2317,7 @@ class SettingsApp:
         device_options = [
             ("auto", "Auto-Detect (Recommended)", "Probes Level Zero / Intel SYCL GPU, falling back to CPU safely."),
             ("sycl", "GPU Acceleration (Intel SYCL)", "Forces inference execution onto the GPU Level Zero accelerator."),
-            ("cpu", "CPU Only (Safe Fallback)", "Bypasses graphics hardware entirely. Useful if GPU VRAM is low or drivers fail."),
+            ("cpu", "CPU Only", "Run transcription on the processor without GPU acceleration."),
         ]
 
         self._hw_device_rows.clear()
@@ -2351,29 +2366,43 @@ class SettingsApp:
         gpu_scale.set_draw_value(True)
         gpu_scale.connect("value-changed", self._on_gpu_device_changed)
         gpu_box.append(gpu_scale)
+        self._hw_gpu_box = gpu_box
         card.append(gpu_box)
 
         help_lbl = gtk.Label(xalign=0, wrap=True)
         help_lbl.set_markup(
             "<span font_size='8pt' alpha='50%'>Select whether transcription runs on your graphics card (GPU) or central processor (CPU). If your GPU encounters memory pressure or driver errors, switch to CPU Only.</span>"
         )
+        self._hw_device_help = help_lbl
         card.append(help_lbl)
 
         return card
 
-    def _select_hw_device(self, key: str) -> None:
-        self._hardware_device = key
-        for k, row in self._hw_device_rows.items():
-            if k == key:
+    def _sync_backend_controls(self) -> None:
+        tiny = self._selected_model_name == TINYASR_MODEL
+        active = "cpu" if tiny else self._hardware_device.lower()
+        subtitle = (
+            "TinyASR runs English dictation on CPU. Your Whisper preferences are saved."
+            if tiny else "Choose automatic device selection, Intel SYCL or CPU."
+        )
+        self._hw_device_subtitle.set_markup(f"<span font_size='8.5pt' alpha='55%'>{subtitle}</span>")
+        for key, row in self._hw_device_rows.items():
+            row.set_sensitive(not tiny)
+            if key == active:
                 row.add_css_class("mic-device-selected")
-                img = self._hw_device_radio_imgs.get(k)
-                if img:
-                    img.set_from_paintable(self._make_svg("radio_on").get_paintable())
             else:
                 row.remove_css_class("mic-device-selected")
-                img = self._hw_device_radio_imgs.get(k)
-                if img:
-                    img.set_from_paintable(self._make_svg("radio_off").get_paintable())
+            self._update_radio_icon(self._hw_device_radio_imgs[key], key == active)
+        self._hw_gpu_box.set_sensitive(not tiny)
+        self._hw_device_help.set_visible(not tiny)
+        self._hw_latency_card.set_visible(not tiny)
+        self._hw_language_card.set_visible(not tiny)
+
+    def _select_hw_device(self, key: str) -> None:
+        if self._selected_model_name == TINYASR_MODEL:
+            return
+        self._hardware_device = key
+        self._sync_backend_controls()
         self._status_label.set_markup(f"<span font_size='8.5pt' color='#34d399'>● Compute device set to {key.upper()}. Click Save to apply.</span>")
 
     def _on_gpu_device_changed(self, scale) -> None:
@@ -3058,6 +3087,7 @@ class SettingsApp:
         self._inspector_speed_lbl.set_markup("<span font_size='8.5pt' font_weight='600'>Fast</span>")
         sp_container.append(self._inspector_speed_lbl)
         speed_row.append(sp_container)
+        self._inspector_speed_row = speed_row
         grid.append(speed_row)
 
         # Accuracy row with progress bar (fixed 85px bar width identical to speed bar)
@@ -3082,6 +3112,7 @@ class SettingsApp:
         self._inspector_acc_lbl.set_markup("<span font_size='8.5pt' font_weight='600'>High</span>")
         ac_container.append(self._inspector_acc_lbl)
         acc_row.append(ac_container)
+        self._inspector_acc_row = acc_row
         grid.append(acc_row)
 
         model_card.append(grid)
@@ -3275,6 +3306,7 @@ class SettingsApp:
             return
 
         self._selected_model_name = name
+        self._sync_backend_controls()
 
         # Update Radio circles and selected class
         for m_name, row in self._model_row_boxes.items():
@@ -3308,15 +3340,21 @@ class SettingsApp:
         if self._inspector_model_desc:
             self._inspector_model_desc.set_markup(f"<span font_size='8.5pt' alpha='65%'>{pango_esc(meta['desc'])}</span>")
         if self._inspector_params:
+            self._inspector_params.get_parent().set_visible("params" in meta)
             self._inspector_params.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta.get('params', ''))}</span>")
         if self._inspector_size:
-            self._inspector_size.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta['size_str'])}</span>")
+            self._inspector_size.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta.get('disk_size', meta['size_str']))}</span>")
         if self._inspector_ram:
             self._inspector_ram.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta.get('ram_str', ''))}</span>")
         if self._inspector_lang:
             self._inspector_lang.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta['lang'])}</span>")
         if self._inspector_best_for:
             self._inspector_best_for.set_markup(f"<span font_size='8.5pt' font_weight='600' color='#ffffff'>{pango_esc(meta['best_for'])}</span>")
+        # The Whisper ratings do not apply to a different engine.
+        self._inspector_speed_row.set_visible("speed_pct" in meta)
+        self._inspector_acc_row.set_visible("acc_pct" in meta)
+        if name == TINYASR_MODEL:
+            return
         if self._inspector_speed_bar:
             self._inspector_speed_bar.set_fraction(meta["speed_pct"])
         if self._inspector_speed_lbl:
@@ -3331,7 +3369,7 @@ class SettingsApp:
     # -------------------------------------------------------------------------
     def _open_learn_modal(self, *_args) -> None:
         gtk = self.gtk
-        dlg = gtk.Window(title="Whisper Models Guide")
+        dlg = gtk.Window(title="Transcription Models Guide")
         dlg.set_transient_for(self.window)
         dlg.set_modal(True)
         dlg.set_default_size(440, 360)
@@ -3348,12 +3386,14 @@ class SettingsApp:
         box.append(t)
 
         info_text = (
+            "<b>Telegram TinyASR</b>\n"
+            "• <i>tinyasr.en</i> runs on CPU for English dictation. Switch back to Whisper to use your saved GPU settings.\n\n"
             "<b>Distilled Models (Recommended):</b>\n"
-            "• <i>distil-medium.en</i> & <i>distil-small.en</i> provide 6-8x faster inference on Intel Arc GPU while retaining 99% accuracy.\n\n"
+            "• <i>distil-medium.en</i> &amp; <i>distil-small.en</i> provide 6-8x faster inference on Intel Arc GPU while retaining 99% accuracy.\n\n"
             "<b>Standard OpenAI Models:</b>\n"
             "• <i>tiny.en</i> / <i>base.en</i>: Lowest CPU/RAM footprint, optimal for simple commands.\n"
             "• <i>small.en</i> / <i>medium.en</i>: Higher vocabulary depth and accent resilience.\n\n"
-            "<b>Large & Turbo:</b>\n"
+            "<b>Large &amp; Turbo:</b>\n"
             "• <i>large-v3-turbo-q5_0</i>: State-of-the-art accuracy with 4-layer fast decoding."
         )
         body = gtk.Label(xalign=0, wrap=True)
@@ -3722,7 +3762,10 @@ class SettingsApp:
     # -------------------------------------------------------------------------
     def _save(self, *_args) -> None:
         model = self._selected_model_name
-        if not model_path(model).is_file():
+        if model == TINYASR_MODEL and not tinyasr_library_path().is_file():
+            self._status_label.set_text("Build TinyASR first with bash scripts/build_tinyasr.sh")
+            return
+        if model not in dict(installed_models()):
             self._status_label.set_markup(f"<span font_size='8.5pt' color='#f87171'>Please download {pango_esc(model)} before saving.</span>")
             return
         path = config_path(create=True)
@@ -3749,20 +3792,21 @@ class SettingsApp:
             },
         )
         new_config = load_config(path)
-        old_model = self._config.asr.model
+        old_asr = self._config.asr
         self._config = new_config
 
-        if self._on_save_config is not None:
-            self._on_save_config(new_config)
-
-        if old_model != model or self._engine_state != "ready":
+        if self._on_save_config is None:
+            self._status_label.set_text("Settings saved. Restart any running dictation command to apply them.")
+            return
+        self._on_save_config(new_config)
+        if old_asr != new_config.asr or self._engine_state != "ready":
             self.set_loading_progress(10, "Reloading Model...", f"Switching to {model}")
             self._status_label.set_markup(
                 "<span font_size='8.5pt' font_weight='700' color='#a5b4fc'>● Settings saved. Reloading model...</span>"
             )
         else:
             self._status_label.set_markup(
-                "<span font_size='8.5pt' font_weight='700' color='#34d399'>● Settings saved & applied!</span>"
+                "<span font_size='8.5pt' font_weight='700' color='#34d399'>● Settings saved and applied!</span>"
             )
 
     def _idle(self, callback, *args) -> None:

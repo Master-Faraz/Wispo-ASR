@@ -14,6 +14,7 @@ wheels/
 third_party/whisper.cpp/build-sycl/
 native/build/
 models/*.bin
+models/tinyasr/
 *.so
 
 # IDE & temporary files
