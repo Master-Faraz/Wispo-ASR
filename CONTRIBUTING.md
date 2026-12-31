@@ -1,78 +1,100 @@
-# Contributing to Wispo
+# Contributing to Wispo ASR
 
-Contributions are welcome for correctness, accessibility, documentation, portability, and performance. Please keep changes small enough to review and validate them on the environment they affect.
+[Home](README.md) · [Architecture](docs/architecture.md) · [Configuration](docs/configuration.md) · [Command line](docs/cli.md)
 
-## Development setup
+These instructions are for working on the Linux implementation. To use Wispo ASR without building it, follow the [installation guide](docs/linux.md).
 
-Follow the [README](README.md) through Python environment creation. Work that touches native inference also needs:
+## Set up a checkout
 
-- a compatible checkout at `third_party/whisper.cpp`;
-- Intel oneAPI DPC++, oneMKL, and Level Zero development/runtime dependencies;
-- a successful `bash scripts/build_sycl.sh` run.
-
-Do not commit model weights, native build output, virtual environments, or generated logs. They are local artifacts and are covered by `.gitignore`.
-
-## Useful commands
+The reference desktop is Ubuntu 26.04 with GNOME on Wayland. The project declares Python 3.12 or later and pins 3.14 for development. Use the system interpreter matching the installed GTK bindings. Install [uv](https://docs.astral.sh/uv/) and the host dependencies.
 
 ```bash
-# Run the headless-safe test suite. The explicit cache keeps runs from
-# depending on a user-writable cache directory.
-UV_CACHE_DIR=/tmp/wispo-uv-cache uv run pytest -q -k 'not hud'
-
-# Run one focused test module.
-UV_CACHE_DIR=/tmp/wispo-uv-cache uv run pytest -q tests/test_chunker.py
-
-# Rebuild after changing native code or the whisper.cpp checkout.
-bash scripts/build_sycl.sh
-
-# Exercise terminal transcription.
-uv run wispo transcribe
-
-# Benchmark a known 16 kHz, 16-bit PCM WAV input.
-uv run wispo benchmark --wav /path/to/sample.wav
+sudo apt update
+sudo apt install git python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 \
+  libasound2t64 pipewire-alsa wireplumber wl-clipboard
+git clone https://github.com/Master-Faraz/Wispo-ASR.git
+cd Wispo-ASR
+uv sync --locked --python /usr/bin/python3
+uv run wispo-asr --version
 ```
 
-`tests/test_hud.py` constructs GTK windows. It needs a graphical display and will fail in a plain headless shell. Use a local desktop session or an X virtual display such as `xvfb-run` when appropriate, then run the complete suite with `UV_CACHE_DIR=/tmp/wispo-uv-cache uv run pytest -q`. Do not treat a display-initialization failure as a product regression without checking the test environment.
+A checkout can run the CLI help and most unit tests without model downloads. For dictation, use the [keyboard and portal checks](docs/linux.md#launch-and-grant-access) and prepare the native runtime.
 
-## Change-specific checks
+## Build the speech engine
 
-| Area changed | Expected validation |
+Release packages already contain the runtime. For a clean source checkout, the build script needs Git, a system linker and a Rust compiler with 2024 edition support. The reference build uses rustc 1.93. These steps are only needed when building the native library.
+
+```bash
+sudo apt install build-essential rustc
+bash scripts/build_tinyasr.sh
+```
+
+The script fetches a pinned upstream revision, compiles its C API and places `libtinyasr.so` and `TinyASR-LICENSE` in `native/build/`. It does not download speech models. Reuse those files for application-only changes. Rebuild when changing the native revision or compiler flags.
+
+## Run and test
+
+```bash
+uv run wispo-asr
+```
+
+Follow the [first-run guide](README.md#try-your-first-dictation) to choose a language. A source launch registers a per-user launcher and icons. It shares the desktop service, settings, models and logs with an installed package. Quit an existing instance first if you want to exercise the checkout's code.
+
+For the complete test suite, download English and the automatic language detector. This leaves your chosen language unchanged. Run the following from the repository root.
+
+```bash
+uv run wispo-asr download en auto
+uv run pytest -q -rs
+uv run pytest -q tests/test_tinyasr.py tests/test_setup_flow.py
+uv run wispo-asr benchmark --tinyasr-language en --wav src/wispo/assets/library.wav
+uv run wispo-asr benchmark --tinyasr-language en --wav src/wispo/assets/library.wav --stream
+```
+
+The HUD test uses GTK. In a shell without a display, use `uv run pytest -q -rs -k 'not hud'` or run the suite under a virtual display. Native tests can skip when the library, English pack, voice detector or TinyLID is missing. Review the skipped-test summary.
+
+For a fresh profile, run the following in a separate shell. The temporary XDG directories isolate Wispo's preferences, model downloads, launcher and state. They still use the same desktop bus, input devices and clipboard. Quit the regular instance first.
+
+```bash
+profile=$(mktemp -d)
+echo "$profile"
+export XDG_CONFIG_HOME="$profile/config"
+export XDG_DATA_HOME="$profile/data"
+export XDG_STATE_HOME="$profile/state"
+export XDG_CACHE_HOME="$profile/cache"
+uv run wispo-asr
+```
+
+Exit that shell to return to your usual profile. Remove the printed temporary directory once you have finished reviewing its contents.
+
+## Build release packages
+
+In an existing checkout with a current native runtime, the normal release commands are short. The packaging script needs `uv`, `dpkg-deb`, system Python with Pillow, tar and SHA-256 utilities. On Ubuntu, `sudo apt install dpkg-dev python3-pil` supplies the Debian build tools and Pillow. The build downloads pinned Python wheels, so run it with network access.
+
+```bash
+bash scripts/package.sh
+(cd dist && sha256sum --check SHA256SUMS)
+```
+
+The script builds the native runtime if either required native file is missing or `scripts/build_tinyasr.sh` is newer than the library. Keep the timestamps intact so changes to the runtime build are picked up.
+
+| Output for 1.0.0 | Contents |
 | --- | --- |
-| Configuration or pure Python logic | Relevant pytest module(s), plus the complete non-GUI suite |
-| Audio/VAD/chunking | Unit tests and a recording using an actual microphone |
-| `native/` or `third_party/whisper.cpp` | Rebuild, model load, a CPU transcription, and SYCL transcription when hardware is available |
-| Portal injection | A real portal permission/session and insertion into a focused application |
-| GTK settings/HUD | Manual interaction on a graphical desktop; check close/hide and quit behavior |
-| Documentation | Verify commands, module names, paths, and claims against the source before submitting |
+| `dist/wispo-asr_1.0.0_amd64.deb` | APT-installable package using system Python dependencies |
+| `dist/wispo-asr-1.0.0-linux-x86_64.tar.gz` | Runtime, pinned wheels for the build host's Python minor version, installer and uninstaller |
+| `dist/SHA256SUMS` | Digests of both artifacts, relative to `dist/` |
 
-Do not report a benchmark number as a general result without recording the model, model file/quantization, device/backend, driver/runtime, audio fixture, and command used.
+Rebuilding replaces matching files and the checksum manifest. Archive any earlier manifest you want to keep. Both packages include the README, guides, sample configuration, sample audio and native runtime license. Language packs are downloaded separately by the user.
 
-## Design constraints
+### Release checks
 
-### Preserve the process boundaries
+1. Keep `pyproject.toml`, `src/wispo/__init__.py` and `packaging/deb/control` aligned. Run `uv lock` after changing project metadata. Keep the pinned versions in `packaging/tarball/requirements-runtime.txt` aligned with `uv.lock`.
+2. Run the tests, build both packages and check that **both** files verify. Inspect the results with `dpkg-deb --info dist/wispo-asr_1.0.0_amd64.deb` and `tar -tzf dist/wispo-asr-1.0.0-linux-x86_64.tar.gz`, substituting the new version when appropriate.
+3. Test each package on a clean desktop separately. Check setup, first download, live and on-release dictation, a non-Latin phrase, a paragraph break, background launch, quit and removal.
+4. Compare the installed `wispo-asr --version` with the expected version. Confirm that the README links work from `/opt/wispo-asr/`. Distribute both artifacts with the matching manifest.
 
-Audio capture, hotkey reads, model inference, and portal insertion are blocking operations. GTK must remain on the GLib main thread; schedule UI changes with `GLib.idle_add` rather than calling GTK from a worker.
+## Propose a change
 
-The model is deliberately kept resident between utterances. Do not move model loading into the hotkey path unless the user explicitly chooses that trade-off.
+Check [existing issues](https://github.com/Master-Faraz/Wispo-ASR/issues) for related work. For a code change, fork the repository, create a branch from `main` and open a pull request against `main`. Include a regression test for bug fixes when possible. For documentation changes, check relative links from both the repository and the packaged README.
 
-### Treat desktop integration as privileged and fallible
+Describe the problem, the behavior after the change and the checks you ran. For desktop issues, include your distribution, session type, desktop, language code and installation method. For performance changes, compare the same sample, CPU thread count and recording mode. Distinguish recognition time from insertion time.
 
-The application reads Linux input-device events and requests portal keyboard permission. Both may be unavailable, denied, or revoked. Surface actionable errors and keep the service recoverable; never silently fall back to a broader input-injection mechanism.
-
-### Keep configuration compatible
-
-`wispo.yaml` is validated by `config.py`. Add fields to the relevant dataclass and loader validation, preserve existing values when saving settings, add tests, and document user-facing behavior in `docs/configuration.md`.
-
-### Keep native boundaries narrow
-
-`native/wispo_asr.cpp` is the C ABI boundary. If a `whisper.cpp` API change is needed, contain it there and update the build/docs compatibility notes. Do not expose `whisper.cpp` internals throughout Python modules.
-
-## Pull requests
-
-1. Create a focused branch.
-2. Describe the user-visible problem and the chosen solution.
-3. Include validation performed and the environment for hardware/desktop testing.
-4. Call out changes to dependencies, portal permissions, configuration formats, or model compatibility.
-5. Keep commits readable; conventional prefixes such as `fix:`, `feat:`, `docs:`, and `test:` are welcome but not required.
-
-If a change cannot be tested on a required device or desktop, say so plainly in the pull request rather than inferring success.
+Keep model files, native binaries, local settings, logs and build artifacts out of commits. Use synthetic examples in bug reports. Remove private transcripts, personal dictionary entries and portal tokens before sharing diagnostics.

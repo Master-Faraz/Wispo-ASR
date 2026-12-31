@@ -14,11 +14,18 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 cd "${ROOT_DIR}"
 
-# 1. Extract version from pyproject.toml
-VERSION=$(grep -m 1 '^version = ' pyproject.toml | cut -d '"' -f 2)
-if [ -z "${VERSION}" ]; then
-    VERSION="0.2.0"
-fi
+# Keep the packaged application and installer versions in sync.
+VERSION=$(PYTHONPATH=src python3 - <<'PY'
+import tomllib
+from wispo import __version__
+
+with open("pyproject.toml", "rb") as project:
+    version = tomllib.load(project)["project"]["version"]
+if version != __version__:
+    raise SystemExit("Version mismatch between pyproject.toml and wispo.__version__")
+print(version)
+PY
+)
 
 echo "======================================================================"
 echo "  Building Wispo ASR Release Packages: v${VERSION}"
@@ -32,6 +39,13 @@ copy_native_runtime() {
     local destination="$1"
     mkdir -p "${destination}/build"
     cp -a native/build/libtinyasr.so native/build/TinyASR-LICENSE "${destination}/build/"
+}
+
+copy_documentation() {
+    local destination="$1"
+    mkdir -p "${destination}/docs"
+    cp README.md CONTRIBUTING.md "${destination}/"
+    cp docs/*.md "${destination}/docs/"
 }
 
 build_tarball_wheelhouse() {
@@ -92,7 +106,7 @@ mkdir -p "${TAR_STAGE}/packaging"
 cp -r src "${TAR_STAGE}/"
 cp pyproject.toml "${TAR_STAGE}/"
 cp wispo.example.yaml "${TAR_STAGE}/"
-cp README.md "${TAR_STAGE}/" 2>/dev/null || true
+copy_documentation "${TAR_STAGE}"
 cp LICENSE "${TAR_STAGE}/" 2>/dev/null || true
 cp -r packaging/* "${TAR_STAGE}/packaging/"
 
@@ -138,7 +152,7 @@ mkdir -p "${DEB_STAGE}/usr/share/applications"
 cp -r src "${DEB_STAGE}/opt/wispo-asr/"
 cp pyproject.toml "${DEB_STAGE}/opt/wispo-asr/"
 cp wispo.example.yaml "${DEB_STAGE}/opt/wispo-asr/"
-cp README.md "${DEB_STAGE}/opt/wispo-asr/" 2>/dev/null || true
+copy_documentation "${DEB_STAGE}/opt/wispo-asr"
 cp LICENSE "${DEB_STAGE}/opt/wispo-asr/" 2>/dev/null || true
 
 copy_native_runtime "${DEB_STAGE}/opt/wispo-asr/native"

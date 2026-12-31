@@ -1,6 +1,6 @@
 [project]
 name = "wispo-asr"
-version = "0.2.0"
+version = "1.0.0"
 description = "Wispo ASR - Local offline speech transcription"
 readme = "README.md"
 authors = [

@@ -2295,7 +2295,8 @@ class SettingsApp:
         name_lbl.add_css_class("title-wordmark")
         name_row.append(name_lbl)
 
-        ver_pill = gtk.Label(label=f"v{wispo.__version__} Alpha")
+        ver_pill = gtk.Label(label=wispo.RELEASE_NAME)
+        ver_pill.set_tooltip_text(f"Version {wispo.__version__}")
         ver_pill.add_css_class("version-pill")
         ver_pill.set_valign(gtk.Align.CENTER)
         name_row.append(ver_pill)

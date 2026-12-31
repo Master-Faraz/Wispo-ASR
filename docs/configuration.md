@@ -1,136 +1,157 @@
-# Configuration reference
+# Settings and configuration
 
-In a source checkout, Wispo loads `wispo.yaml` from the project root. The packaged launcher sets `WISPO_DATA_DIR` and uses `~/.local/share/wispo/wispo.yaml` by default, creating that user-writable copy on the first Settings save. Until then, it reads the packaged `/opt/wispo/wispo.yaml` template. It rejects unknown keys in `audio`, `asr`, `streaming`, `vad`, `hotkey`, and each `dictionary` item, so configuration mistakes fail early rather than being silently ignored.
+[Home](../README.md) · [Language packs](languages.md) · [Command line](cli.md)
 
-The settings window writes this file with PyYAML. That means comments and original formatting are not preserved after a save. Keep a copy if hand-written comments matter to you.
+Wispo ASR saves settings automatically. Changes made during dictation apply between recordings. If a change fails, check the message at the bottom of Settings before trying again.
 
-## Complete example
+## General
+
+| Control | Fresh profile | Effect |
+| --- | --- | --- |
+| Theme | Light | The sun, moon and monitor icons select light, dark and system appearance. |
+| Shortcut | Ctrl + Super | Hold all keys to record. Release to finish. Use **Record shortcut**, a preset or **Reset**. |
+| Transcribe while holding shortcut | On | TinyASR works while you speak. With this off, it processes the complete recording on release. |
+| Show draft text in floating HUD | On | Shows the latest draft when live transcription is active. Hiding it leaves live recognition running. |
+| Smart text formatting | Off | Converts supported spoken commands in the final text. |
+| Automatic paragraphs | On | Downloads TinyPar with the language files and lets the engine add breaks in long dictations. |
+| Spoken language | English | Choose a fixed language or [set up automatic detection](languages.md#automatic-detection). |
+| Launch Wispo ASR on startup | Off | Launches Wispo when you log in to your desktop. Enable **Start in background** to keep Settings hidden. |
+| Inference CPU threads | 4 | Controls TinyASR's worker count. The slider is limited by the logical CPU count. |
+
+If your shortcut conflicts with another application, try the **Right Ctrl** preset. The **Copilot Key** preset requires a keyboard that sends the corresponding event. Choosing Super by itself can temporarily change GNOME's overview key while Wispo runs.
+
+### Paragraphs and spoken commands
+
+**Automatic paragraphs** uses TinyPar to find likely breaks in long text. To try it, hold the shortcut through two related paragraphs of more than 300 characters in total. Pause between ideas and release only at the end. A break is a prediction, so a pause alone does not guarantee one.
+
+**Smart text formatting** gives you explicit commands in English, Hindi and Spanish. Turn it on to try these examples. The result depends on the words the recognizer returns.
+
+| Recognized phrase | Formatted text |
+| --- | --- |
+| ready question mark | Ready? |
+| hello comma world full stop | Hello, world. |
+| open bracket hello close bracket | (hello) |
+| alex at example dot com | alex@example.com |
+| नमस्ते अल्पविराम दुनिया पूर्ण विराम | नमस्ते, दुनिया। |
+| hola coma mundo | Hola, mundo |
+
+Say **new paragraph**, **नया पैराग्राफ** or **nuevo párrafo** for a paragraph break with formatting enabled. Saying “new line” leaves those words in the text. Automatic paragraphs work independently of spoken commands.
+
+### Performance
+
+Expand **General → Performance** and choose **Test Speed**. The included sample is six seconds of English. For another language, choose **1 to 15 seconds** of local speech in a **16 kHz, 16-bit PCM WAV** file with one or two channels. Close CPU-heavy tasks and compare the same sample across runs.
+
+| Result | What it measures | When to use it |
+| --- | --- | --- |
+| Full transcription | Time to recognize the complete sample | Live transcription off |
+| Streaming finalization | Time to finish recognition after the last frame | Live transcription on |
+| Total streaming CPU time | CPU seconds summed across the worker's threads | Comparing total CPU work |
+
+The table reports medians over five rounds. Smaller values are better. For live dictation, start with the shortest finalization time. When two settings are close, choose the one with lower CPU time. Select a row and click **Use … threads** to apply it.
+
+Click **Ready** in the footer after dictating into an editor. It shows resident memory and, when available, the time from shortcut release to recognition, insertion start and insertion finish. Slow insertion with fast recognition can depend on the destination or keyboard portal.
+
+## Audio
+
+Choose a microphone under **Input Device**. Click **Rescan** after connecting a new device. Use **Test Mic** to check your level, then stop the test before dictating.
+
+**Filter quiet pauses during dictation** is off by default. Enable it to use the detector during a shortcut hold. Try **Quiet**, **Balanced** or **Noisy**, then adjust detection if needed. If the beginnings of words disappear, reduce the threshold or turn filtering off. The shortcut still determines when the dictation ends.
+
+## Dictionary
+
+Under **Add Rule**, enter the phrase as Wispo usually hears it and the replacement exactly as you want it typed. Click **Add** and try **Preview**. Each rule can be disabled or deleted.
+
+Rules match whole words without regard to case. A longer phrase wins when two matches start at the same word. For example, `git hub` → `GitHub` and `git` → `Git` turn “git hub and git” into “GitHub and Git”. Use words separated by spaces for the phrase. Punctuation between words prevents a multiword match. The replacement may contain punctuation.
+
+Formatting runs before dictionary replacement. Drafts can therefore differ from the inserted text. With **Auto-detect**, the typed preview has no speech sample to identify a language. Select a fixed language to preview spoken commands.
+
+### Back up or transfer rules
+
+Choose **Dictionary → Rules → Export** to save all rules, including disabled ones, to a local UTF-8 JSON file. **Import** merges a local `.json` file into the dictionary. It keeps existing rules when phrases match regardless of case. To change an existing replacement, enter the same phrase and the new replacement under **Add Rule** and click **Add**.
+
+An exported file looks like this.
+
+```json
+[
+  {"phrase": "git hub", "replacement": "GitHub", "enabled": true},
+  {"phrase": "project code", "replacement": "PX-42", "enabled": false}
+]
+```
+
+An export can contain personal names and work terms. Keep it private. Profile removal leaves separately saved exports in place outside Wispo's folders.
+
+## Files and privacy
+
+The packaged and source versions share these paths. An absolute XDG environment variable replaces the corresponding default base folder.
+
+| Default path | Base | Contents |
+| --- | --- | --- |
+| `~/.config/wispo-asr/wispo.yaml` | `XDG_CONFIG_HOME` | Preferences, setup status and dictionary |
+| `~/.config/autostart/com.wispo.ASR.desktop` | `XDG_CONFIG_HOME` | Startup command, present when enabled |
+| `~/.local/share/wispo-asr/models/tinyasr/` | `XDG_DATA_HOME` | Speech packs and shared models |
+| `~/.local/state/wispo-asr/service.log` | `XDG_STATE_HOME` | Diagnostic log, rotated at 1 MiB with up to three backups |
+| `~/.local/state/wispo-asr/portal-restore-token` | `XDG_STATE_HOME` | Desktop permission token, if provided by the portal |
+
+Keep the restore token private. The settings file may contain names or other personal dictionary entries. Back it up before a profile reset. A fresh installation with an existing profile can skip onboarding. Use **About → Run setup again** to reopen it.
+
+The desktop app stores no recording or transcript history. Failed insertions can be recovered briefly in memory. Clipboard history, receiving apps and terminal scrollback have their own retention behavior.
+
+## YAML reference
+
+For manual changes, quit Wispo first, edit the user file and relaunch. The repository's [example](../wispo.example.yaml) is a starting point. Wispo reads the file in the user configuration folder by default. The CLI also accepts a custom file for [transcription and benchmarking](cli.md).
+
+The following example shows the defaults after finishing setup.
 
 ```yaml
+theme: light
+setup_complete: true
 audio:
   sample_rate: 16000
   channels: 1
-  device: auto
   frame_ms: 30
-
-asr:
-  backend: whisper_cpp
-  model: small.en
-  model_path: models/ggml-small.en.bin
   device: auto
-  quantization: fp16
+asr:
   threads: 4
-  language: en
-  gpu_device: 0
-
+  tinyasr_language: en
+  tinyasr_candidates: []
+  automatic_paragraphs: true
 streaming:
-  chunk_ms: 1000
-  overlap_ms: 250
-  length_ms: 5000
-
+  tinyasr_live: true
+  preview: true
+  smart_formatting: false
 vad:
+  filter_pauses: false
   rms_threshold: 0.015
   noise_multiplier: 4.0
   hangover_ms: 700
   preroll_ms: 300
-  highpass_hz: 80.0
-
+  highpass_hz: 100.0
 hotkey:
-  keys: [copilot]
+  keys: [ctrl, super]
+dictionary: []
+```
 
+| Field | Meaning |
+| --- | --- |
+| `theme`, `setup_complete` | Choose `light`, `dark` or `system`. A fresh desktop profile starts the guide. Set `setup_complete` to `false` to show it again. |
+| `audio.sample_rate`, `audio.channels`, `audio.frame_ms` | TinyASR requires 16,000 Hz mono. Frame length is in milliseconds. |
+| `audio.device` | `auto` prefers a detected microphone via `wpctl`. `default` uses ALSA's default. `pipewire` uses its ALSA plugin. A specific PipeWire node name targets that input. |
+| `asr.threads` | Positive integer. Benchmark before increasing it. |
+| `asr.tinyasr_language`, `asr.tinyasr_candidates` | A [catalog code](languages.md#speech-pack-catalog) or `auto`. In automatic mode an empty list allows all installed detection candidates. Use a list such as `[en, es]` to narrow them. |
+| `asr.automatic_paragraphs` | Enables paragraph prediction when the TinyPar file is installed. |
+| `streaming` | The three switches correspond to live transcription, HUD drafts and smart formatting. |
+| `vad.filter_pauses` | Applies the energy detector to held dictation. Separate from TinyASR's shared voice detector. |
+| `vad.rms_threshold`, `vad.noise_multiplier` | Speech must exceed both the absolute level and the learned background level times the multiplier. |
+| `vad.hangover_ms`, `vad.preroll_ms` | How long detection stays active after speech and how much earlier audio to retain before speech starts. |
+| `vad.highpass_hz` | Filters the detector's measurement copy. The original audio goes to TinyASR. |
+| `hotkey.keys` | Simultaneous keys. For example, `[rightctrl]` or `[ctrl, super, space]`. |
+| `dictionary` | A list of rules. Each needs `phrase` and `replacement`. The optional `enabled` flag defaults to true. |
+
+To add a rule by hand, replace `dictionary: []` with this block.
+
+```yaml
 dictionary:
-  - phrase: github
+  - phrase: git hub
     replacement: GitHub
     enabled: true
 ```
-
-## `audio`
-
-| Key | Meaning | Current behavior |
-| --- | --- | --- |
-| `sample_rate` | Requested capture and processing sample rate. | Whisper's pipeline is designed around 16000. Keep this at `16000`; the native engine measures audio duration using that rate. |
-| `channels` | Number of logical channels. | Retained and validated, but capture is currently hard-coded to mono. Use `1`. |
-| `device` | Microphone source choice. | `auto` uses `wpctl` to select a PipeWire source; `default` uses ALSA's default device; `pipewire` uses PipeWire's ALSA device; any other string is treated as a PipeWire node name. |
-| `frame_ms` | Capture/VAD frame duration. | Positive, practical values are short durations such as `30`. Lower values mean more callbacks; larger values delay speech detection. |
-
-The app requests S16_LE from ALSA and converts frames to floating point internally. A device is not guaranteed to support every requested rate; PipeWire can resample when configured through its ALSA plugin.
-
-## `asr`
-
-| Key | Meaning | Current behavior |
-| --- | --- | --- |
-| `backend` | Backend label. | Choose `whisper_cpp` for Whisper and Distil Whisper, or `tinyasr` for Telegram TinyASR. |
-| `model` | User-facing model name. | Used by the settings UI and when it updates `model_path`. It should match a downloaded model. |
-| `model_path` | Model file path, relative to the project root or absolute. | Use a GGML `.bin` for Whisper. TinyASR defaults to `models/tinyasr/en-ru-uk.tzf`. Settings selects the matching pack for each language. Keep Silero and TinyLID in the same directory. Under the packaged launcher, relative paths resolve beneath `~/.local/share/wispo/`. |
-| `device` | Saved Whisper device. | TinyASR always uses CPU. For Whisper, `auto` picks SYCL when `sycl-ls` reports a Level Zero GPU, otherwise CPU (result is cached in `~/.local/state/wispo/device_cache.json` for 7 days to eliminate startup latency). `sycl` requires that GPU; `cpu` forces CPU selection, bypassing GPU memory bus contention entirely. |
-| `quantization` | Display label for the selected model. | TinyASR always reports INT4. Whisper displays the saved value. The model file itself determines its quantization. |
-| `threads` | CPU inference worker count. | Passed to the native bridge. Start with the default and benchmark before raising it. |
-| `language` | Whisper language code. | TinyASR keeps this preference unchanged. |
-| `tinyasr_language` | TinyASR language or `auto`. | Defaults to `en`. See [pack codes](../src/wispo/asr/packs.py). Automatic detection needs `tinylid.bin` and selects one language per recording. |
-| `tinyasr_candidates` | Automatic detection shortlist. | Omit or use `[]` for all installed languages. For English and Hindi use `[en, hi]` after installing both packs. Settings lists one default writing system per spoken language. |
-| `gpu_device` | SYCL GPU index. | Passed when SYCL is used. Keep `0` unless `sycl-ls` shows multiple usable devices. |
-
-The settings UI recognizes the model catalogue in `src/wispo/models.py`. The download script can request other upstream `ggml-<name>.bin` paths, but a file downloaded outside the UI may not appear as a selectable catalogue entry.
-
-## `streaming`
-
-TinyASR uses its native streaming session. The window durations apply to Whisper.
-
-| Key | Meaning | Current behavior |
-| --- | --- | --- |
-| `tinyasr_live` | Desktop TinyASR streaming. | Defaults to `true`. Set to `false` to process the full recording on release. |
-| `preview` | Show the current draft in the floating HUD. | Defaults to `false`. Applies only to TinyASR desktop streaming. Drafts clear on release. |
-| `chunk_ms` | Amount of new speech audio needed before an intermediate Whisper call. | Smaller values can produce partial text sooner but invoke inference more often. Must be positive. |
-| `length_ms` | Maximum rolling-window length provided to an intermediate call. | Must be at least `chunk_ms`; the application uses the larger of the two values. |
-| `overlap_ms` | Intended overlap description. | Stored and validated but not currently consumed by `SlidingChunker`. Overlap is presently an emergent result of retaining the most recent `length_ms` as each `chunk_ms` arrives. |
-
-Intermediate calls are useful for terminal partials. The desktop service intentionally does not inject intermediate text; it injects only the final transcript after release.
-
-## `vad`
-
-| Key | Meaning | Tuning guidance |
-| --- | --- | --- |
-| `rms_threshold` | Minimum RMS energy that can count as speech. | Raise it if background noise triggers speech; lower it if a quiet voice is ignored. |
-| `noise_multiplier` | Adaptive noise-floor multiplier. | Raise it for noisy rooms; lower it cautiously for quiet speech. |
-| `hangover_ms` | How long quiet frames remain part of an active utterance. | Raise it to avoid splitting phrases across pauses; lower it for faster VAD endings. |
-| `preroll_ms` | Audio retained before VAD first detects speech. | Helps preserve opening consonants. |
-| `highpass_hz` | One-pole high-pass cutoff used only for VAD energy measurement. | Set to `0` to disable it; audio sent to Whisper remains unfiltered. |
-
-The hold-to-talk service forces speech while the chord is held, so changing these values mainly affects the non-forced flow and visual/audio-level behavior. They still matter for direct pipeline use and for post-release boundaries.
-
-## `hotkey`
-
-`keys` is a non-empty list of names that must all be held simultaneously. It also accepts a `+`-separated string when parsed manually, for example `"ctrl+super"`.
-
-Supported names include `shift`, `ctrl`, `alt`, `super`, `copilot`, `f23`, letters, digits, `space`, `enter`, `tab`, `esc`, and `backspace`. Hardware and kernel key mapping must expose the selected key on a readable `/dev/input/event*` device. The actual mapping is defined in `src/wispo/hotkey/linux.py`.
-
-Examples:
-
-```yaml
-hotkey:
-  keys: [ctrl, super]
-```
-
-```yaml
-hotkey:
-  keys: [copilot]
-```
-
-A bare `super` can conflict with GNOME's overview shortcut. Wispo attempts special handling for that exact configuration, but `ctrl+super` or a dedicated key is usually less disruptive.
-
-## `dictionary`
-
-Each item has `phrase`, `replacement`, and optional `enabled` fields. The dictionary runs after final transcription and before portal insertion:
-
-```yaml
-dictionary:
-  - phrase: tensor flow
-    replacement: TensorFlow
-    enabled: true
-```
-
-It is replacement post-processing, not model training, a prompt, or a decoding-time hotword feature. Disable an entry by setting `enabled: false`; retain the entry if you want to preserve it in the settings UI.
-
-## Applying changes
-
-Saving from the settings UI queues a configuration update. When not recording, the service can update its dictionary, VAD values, microphone source, and shortcut. Changes to the ASR configuration trigger a reload, including model, backend, threads, device, language and GPU index. Restart after manual YAML edits or changes to the Whisper streaming window settings.

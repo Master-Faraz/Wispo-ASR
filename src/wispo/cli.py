@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import psutil
 
+from wispo import RELEASE_NAME, __version__
 from wispo.application import Partial, TranscriptionApp
 from wispo.asr.factory import create_engine
 from wispo.asr.packs import LANGUAGES
@@ -300,14 +301,7 @@ def main(argv: list[str] | None = None) -> int:
         return service_main([])
 
     if args_list[0] in ("-v", "--version", "version"):
-        from importlib.metadata import version as get_pkg_version
-
-        ver = "0.2.0"
-        try:
-            ver = get_pkg_version("wispo-asr")
-        except Exception:
-            pass
-        print(f"Wispo ASR v{ver}")
+        print(f"Wispo ASR v{__version__} ({RELEASE_NAME})")
         return 0
 
     parser = argparse.ArgumentParser(

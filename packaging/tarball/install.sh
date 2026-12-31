@@ -66,7 +66,9 @@ echo "==> Copying application payload..."
 cp -r "${PAYLOAD_DIR}/src" "${TARGET_DIR}/"
 cp "${PAYLOAD_DIR}/wispo.example.yaml" "${TARGET_DIR}/"
 cp "${PAYLOAD_DIR}/pyproject.toml" "${TARGET_DIR}/"
-cp "${PAYLOAD_DIR}/README.md" "${TARGET_DIR}/" 2>/dev/null || true
+cp "${PAYLOAD_DIR}/README.md" "${PAYLOAD_DIR}/CONTRIBUTING.md" "${TARGET_DIR}/"
+mkdir -p "${TARGET_DIR}/docs"
+cp "${PAYLOAD_DIR}"/docs/*.md "${TARGET_DIR}/docs/"
 cp "${PAYLOAD_DIR}/LICENSE" "${TARGET_DIR}/" 2>/dev/null || true
 cp "${PAYLOAD_DIR}/requirements-runtime.txt" "${TARGET_DIR}/"
 cp -a "${PAYLOAD_DIR}/wheels" "${TARGET_DIR}/"
