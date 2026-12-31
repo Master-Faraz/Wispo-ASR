@@ -11,7 +11,7 @@ import pytest
 from wispo import models
 from wispo.application import TranscriptionApp
 from wispo.asr.factory import create_engine
-from wispo.asr.packs import LANGUAGES, PACK_FILES
+from wispo.asr.packs import LANGUAGES, PACK_FILES, TINYASR_PAR
 from wispo.asr.tinyasr import TinyASREngine, library_path
 from wispo.audio.sources import MicTarget
 from wispo.cli import benchmark_main, read_wav
@@ -71,6 +71,58 @@ def test_cancelled_download_never_publishes_partial_file(empty_storage):
     assert not list(create_engine(Config()).model_path.parent.iterdir())
 
 
+def test_tinypar_is_a_separate_verified_download(empty_storage, monkeypatch):
+    data = gzip.compress(b"paragraphs")
+    monkeypatch.setitem(PACK_FILES, TINYASR_PAR, (len(data), hashlib.sha256(data).hexdigest()))
+    with patch("urllib.request.urlopen", side_effect=[io.BytesIO(b"bad"), io.BytesIO(data)]) as get:
+        with pytest.raises(RuntimeError, match="Checksum"):
+            models.download_tinypar()
+        assert not models.tinypar_installed()
+        path = models.download_tinypar()
+        assert models.download_tinypar() == path
+    assert get.call_count == 2
+    assert models.tinypar_installed() and path.read_bytes() == b"paragraphs"
+    assert list(model_dir().iterdir()) == [path]
+
+
+def test_paragraphs_follow_pack_changes_and_disable_in_place(empty_storage):
+    engine = create_engine(Config(asr=AsrConfig(automatic_paragraphs=True)))
+    model_dir().mkdir(parents=True)
+    (model_dir() / TINYASR_PAR).write_bytes(b"TPAR")
+    lib = engine._lib = Mock()
+    lib.tinyasr_load_file.side_effect = [1, 2]
+    engine._load_pack(engine.model_path)
+    engine._load_pack(model_dir() / "hi-mr-ur.tzf")
+    lib.tinyasr_free.assert_called_once_with(1)
+    engine.set_automatic_paragraphs(False)
+    assert [c.args[:3] for c in lib.tinyasr_set_para.call_args_list] == [
+        (1, b"TPAR", 4), (2, b"TPAR", 4), (2, None, 0)
+    ]
+    assert lib.tinyasr_load_file.call_count == 2
+    engine.close()
+
+
+@pytest.mark.parametrize("data", [None, b"", b"bad"])
+def test_optional_pack_failure_keeps_dictation_available(empty_storage, data):
+    model_dir().mkdir(parents=True)
+    for name in ("en-ru-uk.tzf", TINYASR_VAD):
+        (model_dir() / name).write_bytes(b"fixture")
+    if data is not None:
+        (model_dir() / TINYASR_PAR).write_bytes(data)
+    with patch("wispo.application.resolve_mic"), patch("wispo.application.AudioCapture"):
+        app = TranscriptionApp(Config(asr=AsrConfig(automatic_paragraphs=True)))
+    app.engine.lib_path = app.engine.model_path
+    with patch("wispo.asr.tinyasr._bind") as bind:
+        lib = bind.return_value
+        lib.tinyasr_load_file.side_effect = [1, 2]
+        lib.tinyasr_set_para.return_value = 0
+        app.load_model(warmup=False)
+        lib.tinyasr_free.assert_called_once_with(1)
+        assert app.engine.loaded and not app.engine.automatic_paragraphs
+        assert not app.config.asr.automatic_paragraphs
+        app.engine.close()
+
+
 def test_failed_reload_keeps_previous_engine(empty_storage):
     with patch("wispo.application.resolve_mic", return_value=MicTarget("default", None, "Test")), \
             patch("wispo.application.AudioCapture"):
@@ -90,6 +142,20 @@ def test_stream_revises_partial_without_repeating_committed_words():
     assert engine._events(b'[{"type":"commit","words":[{"text":"Testing"}]}]') == "Testing"
     assert engine._events(b'[{"type":"commit","words":[{"text":"!" ,"join":true}]}]') == "Testing!"
     engine.stop()
+    assert engine.committed == engine.partial == ""
+
+
+def test_tinypar_replaces_commits_and_partial_at_release():
+    engine = TinyASREngine(Path("test.tzf"), 1)
+    engine._events(b'[{"type":"commit","words":[{"text":"First."}]},'
+                   b'{"type":"partial","open":[],"tail":[{"text":"draft"}]}]')
+    engine._session = 1
+    engine._lib = Mock()
+    engine._lib.tinyasr_session_finish.return_value = (
+        b'[{"type":"replace","words":[{"text":"First."},{"text":"\\n\\n","join":true},'
+        b'{"text":"Second.","join":true},{"text":"\\n","join":true},{"text":"Third.","join":true}]}]'
+    )
+    assert engine.finish_stream() == "First.\n\nSecond.\nThird."
     assert engine.committed == engine.partial == ""
 
 

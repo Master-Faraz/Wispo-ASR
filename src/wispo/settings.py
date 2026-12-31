@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from wispo.asr.packs import LANGUAGES
+from wispo.asr.packs import LANGUAGES, PACK_FILES, TINYASR_PAR
 from wispo.asr.tinyasr import installed_languages
 from wispo.asr.tinyasr import library_path as tinyasr_library_path
 from wispo.audio.capture import AudioCapture
@@ -30,7 +30,9 @@ from wispo.audio.sources import _node_name, parse_wpctl_sources, resolve_mic
 from wispo.config import DictionaryEntry, HotkeyConfig, config_path, load_config, save_user_settings
 from wispo.desktop import APP_ID, autostart_path, set_autostart
 from wispo.hotkey.linux import capture_chord, format_chord
-from wispo.models import download_model, language_download_size, language_installed
+from wispo.models import (
+    download_model, download_tinypar, language_download_size, language_installed, tinypar_installed,
+)
 from wispo.paths import model_dir
 from wispo.processing.dictionary import DictionaryProcessor
 from wispo.processing.formatting import format_spoken
@@ -980,7 +982,7 @@ class SettingsApp:
         format_row = gtk.Box(spacing=12)
         desc = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         desc.append(gtk.Label(label="Smart text formatting", xalign=0, css_classes=["row-title"]))
-        desc.append(gtk.Label(label="Spoken punctuation and line breaks in English, Hindi and Spanish.",
+        desc.append(gtk.Label(label="Spoken punctuation and “new paragraph” in English, Hindi and Spanish.",
                               xalign=0, wrap=True, css_classes=["row-sub"]))
         format_row.append(desc)
         self._formatting = gtk.Switch(active=streaming.smart_formatting, valign=gtk.Align.CENTER,
@@ -993,6 +995,24 @@ class SettingsApp:
         format_row.append(self._formatting)
         sec.append(format_row)
 
+        paragraph_row = gtk.Box(spacing=12)
+        details = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        details.append(gtk.Label(label="Automatic paragraphs", xalign=0, css_classes=["row-title"]))
+        details.append(gtk.Label(label="TinyPar adds breaks to long dictations (over 300 characters).",
+                                 xalign=0, wrap=True, css_classes=["row-sub"]))
+        paragraph_row.append(details)
+        self._paragraph_download = gtk.Button(valign=gtk.Align.CENTER, css_classes=["btn-pill"])
+        self._paragraph_download.set_tooltip_text("Download TinyPar and enable automatic paragraphs")
+        self._paragraph_download.connect("clicked", self._download_paragraphs)
+        paragraph_row.append(self._paragraph_download)
+        self._paragraphs = gtk.Switch(active=self._config.asr.automatic_paragraphs,
+                                      valign=gtk.Align.CENTER, css_classes=["wispo-switch"])
+        self._paragraphs.set_tooltip_text("Automatic paragraphs")
+        self._paragraphs.connect("notify::active", self._schedule_save)
+        paragraph_row.append(self._paragraphs)
+        self._refresh_paragraphs()
+        sec.append(paragraph_row)
+
         def _on_live_toggled(toggle, _pspec):
             self._tiny_preview.set_sensitive(toggle.get_active())
             self._schedule_save()
@@ -1000,6 +1020,20 @@ class SettingsApp:
         self._tiny_live.connect("notify::active", _on_live_toggled)
         self._tiny_preview.connect("notify::active", self._schedule_save)
         return sec
+
+    def _refresh_paragraphs(self):
+        installed = tinypar_installed()
+        self._paragraphs.set_visible(installed)
+        self._paragraph_download.set_visible(not installed)
+        self._paragraph_download.set_label(f"Enable · {_format_bytes(PACK_FILES[TINYASR_PAR][0])}")
+
+    def _download_paragraphs(self, button):
+        def complete(installed):
+            self._refresh_paragraphs()
+            if installed:
+                self._paragraphs.set_active(True)
+
+        self._run_download("tinypar", button, download_tinypar, complete, "TinyPar installed.")
 
     def _build_language_section(self):
         gtk = self.gtk
@@ -1107,47 +1141,56 @@ class SettingsApp:
             self._tiny_info.set_text(f"{prefix}: {', '.join(shared)}")
 
     def _download_tiny_pack(self, button) -> None:
-        key = "tinyasr-pack"
-        if key in self._download_cancel_events:
-            self._download_cancel_events[key].set()
-            button.set_sensitive(False)
-            return
         code = self._tiny_code()
-        cancel = threading.Event()
-        self._download_cancel_events[key] = cancel
         self._tiny_dropdown.set_sensitive(False)
-        button.set_label("Cancel")
         self._tiny_download_bar.set_fraction(0.0)
         self._tiny_download_bar.set_visible(True)
         self._tiny_info.set_text("Starting download…")
 
-        def done(message: str, dot_state: str = "ready", installed: bool = False):
-            self._download_cancel_events.pop(key, None)
-            button.set_sensitive(True)
+        def complete(installed):
             self._tiny_dropdown.set_sensitive(True)
             self._tiny_download_bar.set_visible(False)
             self._refresh_tiny_pack()
             if installed:
                 self._pack_needs_load = self._engine_state != "ready"
                 self._schedule_save()
-            self._show_transient_status(message, dot_state=dot_state)
-            return False
 
         def progress(written: int, total: int):
             frac = written / total if total else 0.0
             self._idle(self._update_download_progress, frac)
 
+        def download(cancel_event):
+            download_model(language=code, progress=progress, cancel_event=cancel_event)
+
+        self._run_download("tinyasr-pack", button, download, complete, "Language pack installed.")
+
+    def _run_download(self, key, button, download, complete, success_message):
+        if key in self._download_cancel_events:
+            self._download_cancel_events[key].set()
+            button.set_sensitive(False)
+            return
+        cancel = threading.Event()
+        self._download_cancel_events[key] = cancel
+        button.set_label("Cancel")
+
+        def done(message, dot_state="ready", installed=False):
+            self._download_cancel_events.pop(key, None)
+            button.set_sensitive(True)
+            complete(installed)
+            self._show_transient_status(message, dot_state=dot_state)
+            return False
+
         def work():
             try:
-                download_model(language=code, progress=progress, cancel_event=cancel)
+                download(cancel_event=cancel)
             except InterruptedError:
                 self._idle(done, "Download cancelled.", "ready")
             except Exception as exc:
                 self._idle(done, f"Download failed: {exc}", "error")
             else:
-                self._idle(done, "Language pack installed.", "ready", True)
+                self._idle(done, success_message, "ready", True)
 
-        threading.Thread(target=work, name="wispo-language-pack", daemon=True).start()
+        threading.Thread(target=work, name=f"wispo-{key}", daemon=True).start()
 
     def _update_download_progress(self, fraction: float) -> bool:
         pct = int(fraction * 100)
@@ -1282,6 +1325,7 @@ class SettingsApp:
             self._speed_dialog = SpeedDialog(
                 self.window, language, candidates, self._tiny_live.get_active(),
                 self._hardware_threads, self._hw_threads_scale.set_value,
+                automatic_paragraphs=self._paragraphs.get_active(),
             )
             self._speed_dialog.window.connect("unrealize", self._close_speed_dialog)
         self._speed_dialog.window.present()
@@ -2367,6 +2411,9 @@ class SettingsApp:
                 self._render_device_rows()
             if requested.asr != restored.asr:
                 asr = restored.asr
+                if self._paragraphs.get_active() == requested.asr.automatic_paragraphs:
+                    self._paragraphs.set_active(asr.automatic_paragraphs)
+                    self._refresh_paragraphs()
                 if self._hardware_threads == requested.asr.threads:
                     self._hw_threads_scale.set_value(asr.threads)
                 code, candidates = self._language_selection()
@@ -2382,7 +2429,10 @@ class SettingsApp:
         except OSError:
             self._show_transient_status("Restored in memory. Could not save.", dot_state="error", timeout_ms=5000)
             return
-        self._show_transient_status("Could not apply. Restored previous settings.", dot_state="error", timeout_ms=5000)
+        message = "Could not apply. Restored previous settings."
+        if requested.asr.automatic_paragraphs and not restored.asr.automatic_paragraphs:
+            message = "Automatic paragraphs unavailable. Check TinyPar in Manage packs."
+        self._show_transient_status(message, dot_state="error", timeout_ms=5000)
 
     def _language_selection(self) -> tuple[str, tuple[str, ...]]:
         return self._tiny_code(), tuple(k for k, check in self._tiny_checks.items() if check.get_active())
@@ -2406,7 +2456,8 @@ class SettingsApp:
 
     def _save_settings(self) -> bool:
         current = self._config
-        asr = replace(current.asr, threads=self._hardware_threads)
+        asr = replace(current.asr, threads=self._hardware_threads,
+                      automatic_paragraphs=self._paragraphs.get_active())
         code, candidates = self._language_selection()
         saved = asr.tinyasr_candidates or tuple(self._tiny_checks)
         changed = code != asr.tinyasr_language or (code == "auto" and set(candidates) != set(saved))

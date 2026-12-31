@@ -10,7 +10,7 @@ import threading
 import urllib.request
 from pathlib import Path
 
-from wispo.asr.packs import LANGUAGES, PACK_FILES, TINYASR_LID, TINYASR_VAD
+from wispo.asr.packs import LANGUAGES, PACK_FILES, TINYASR_LID, TINYASR_PAR, TINYASR_VAD
 from wispo.paths import model_dir
 
 _TINYASR_URL = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models"
@@ -28,6 +28,14 @@ def language_installed(code: str) -> bool:
     return all(_present(model_dir() / name) for name in (language_file(code), TINYASR_VAD))
 
 
+def tinypar_installed() -> bool:
+    return _present(model_dir() / TINYASR_PAR)
+
+
+def download_tinypar(cancel_event: threading.Event | None = None) -> Path:
+    return _download_files((TINYASR_PAR,), None, cancel_event)
+
+
 def language_download_size(code: str) -> int:
     return sum(PACK_FILES[name][0] for name in (language_file(code), TINYASR_VAD)
                if not _present(model_dir() / name))
@@ -42,10 +50,14 @@ def download_model(
     progress=None,
     cancel_event: threading.Event | None = None,
 ) -> Path:
-    """Verify compressed files before atomically publishing a pack and shared VAD."""
-    dest = model_dir() / language_file(language)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    missing = [p for p in (dest, dest.with_name(TINYASR_VAD)) if not _present(p)]
+    return _download_files((language_file(language), TINYASR_VAD), progress, cancel_event)
+
+
+def _download_files(names: tuple[str, ...], progress, cancel_event: threading.Event | None) -> Path:
+    """Verify each compressed file before atomically publishing it."""
+    folder = model_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    missing = [folder / name for name in names if not _present(folder / name)]
     total = sum(PACK_FILES[p.name][0] for p in missing)
     written = 0
 
@@ -59,7 +71,7 @@ def download_model(
         request = urllib.request.Request(
             f"{_TINYASR_URL}/{path.name}.gz", headers={"User-Agent": "wispo-asr"}
         )
-        with tempfile.TemporaryDirectory(dir=dest.parent) as directory:
+        with tempfile.TemporaryDirectory(dir=folder) as directory:
             download = Path(directory) / "download.gz"
             tmp = Path(directory) / path.name
             with urllib.request.urlopen(request, timeout=60) as response, download.open("wb") as out:
@@ -79,4 +91,4 @@ def download_model(
                 shutil.copyfileobj(source, out)
             check_cancelled()
             tmp.replace(path)
-    return dest
+    return folder / names[0]

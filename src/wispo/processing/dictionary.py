@@ -73,6 +73,6 @@ def _words_match(parts: list[str], word_at: list[int], word_index: int, words: t
             continue
         previous = word_at[word_index + offset - 1]
         between = parts[previous + 1 : part_index]
-        if not between or any(not piece.isspace() for piece in between):
+        if not between or any(not piece.isspace() or "\n" in piece for piece in between):
             return False
     return True

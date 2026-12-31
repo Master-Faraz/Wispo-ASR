@@ -114,6 +114,7 @@ def main() -> None:
         threads=request["threads"],
         tinyasr_language=request["language"],
         tinyasr_candidates=tuple(request["candidates"]),
+        automatic_paragraphs=request.get("automatic_paragraphs", False),
     ))
     try:
         result = measure(config, Path(request["wav"]))

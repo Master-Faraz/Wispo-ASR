@@ -22,6 +22,11 @@ def test_multiple_replacements():
     assert text == "GitHub and JavaScript"
 
 
+def test_phrases_do_not_consume_paragraph_breaks():
+    text = "pull\nrequest and pull\n\nrequest"
+    assert _processor(("pull request", "PR")).process(text) == text
+
+
 def test_longest_phrase_wins():
     text = _processor(
         ("pull", "PULL"),

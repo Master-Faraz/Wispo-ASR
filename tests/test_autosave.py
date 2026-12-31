@@ -24,6 +24,7 @@ def settings(tmp_path, monkeypatch):
     s._tiny_live = toggle(True)
     s._tiny_preview = toggle(False)
     s._formatting = toggle(False)
+    s._paragraphs = toggle(False)
     s._filter_pauses = toggle(False)
     s._autostart = toggle(False)
     s._tiny_code = Mock(return_value="en")
@@ -79,6 +80,15 @@ def test_invalid_language_keeps_working_pack_and_saves_other_edits(settings, cod
     settings._tiny_code.return_value = "es"
     assert settings._save_settings()
     assert load_config().asr.tinyasr_language == "es" and not settings._language_notice
+
+
+def test_automatic_paragraphs_save_independently(settings):
+    assert not load_config().asr.automatic_paragraphs
+    settings._paragraphs = toggle(True)
+    assert settings._save_settings()
+    saved = load_config()
+    assert saved.asr.automatic_paragraphs and not saved.streaming.smart_formatting
+    settings._on_save_config.assert_called_once_with(saved)
 
 
 def test_default_pack_download_loads_once_without_rewriting_settings(settings):

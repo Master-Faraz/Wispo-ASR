@@ -92,6 +92,16 @@ def test_thread_change_reuses_engine(recording):
     assert app.config == new_config
 
 
+def test_paragraph_toggle_reuses_loaded_engine(recording):
+    app = recording
+    app.engine.language = "en"
+    config = replace(app.config, asr=replace(app.config.asr, automatic_paragraphs=True))
+    app.reload_model(config)
+    app.engine.set_automatic_paragraphs.assert_called_once_with(True)
+    app.engine.close.assert_not_called()
+    assert app.config == config
+
+
 def test_discard_aborts_without_final_inference(recording):
     app = recording
     app.start_recording()
@@ -124,7 +134,7 @@ def test_only_final_text_uses_detected_language_for_formatting(recording, live, 
     app = recording
     app.config = Config(streaming=StreamingConfig(tinyasr_live=live, smart_formatting=enabled))
     app.engine.last_language = "es"
-    raw = "hola nueva línea mundo"
+    raw = "hola coma mundo\n\nUna nueva línea"
     app.engine.finish_stream.return_value = app.engine.finalize.return_value = raw
     app.engine.transcribe_chunk.return_value = raw
     app.capture.read.return_value = np.full(6400, 0.25, dtype=np.float32)
@@ -132,4 +142,4 @@ def test_only_final_text_uses_detected_language_for_formatting(recording, live, 
     event = app.read_once(force_speech=True, transcribe=live)
     if live:
         assert event.text == raw
-    assert app.stop_recording() == ("Hola\nMundo" if enabled else raw)
+    assert app.stop_recording() == ("Hola, mundo\n\nUna nueva línea" if enabled else raw)

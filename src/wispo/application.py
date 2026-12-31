@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
 from typing import Callable
 
 import numpy as np
 
 from wispo.asr.factory import create_engine
+from wispo.asr.tinyasr import TinyParError
 from wispo.audio.buffer import AudioRing
 from wispo.audio.capture import AudioCapture
 from wispo.audio.sources import resolve_mic
@@ -65,7 +67,14 @@ class TranscriptionApp:
         return np.frombuffer(self._pcm, dtype=np.int16)
 
     def load_model(self, warmup: bool = True) -> None:
-        self.engine.start()
+        try:
+            self.engine.start()
+        except TinyParError:
+            # Keep dictation usable if the optional pack was removed or damaged.
+            logging.warning("TinyPar unavailable. Starting without automatic paragraphs.")
+            self.engine.set_automatic_paragraphs(False)
+            self.engine.start()
+            self.config = replace(self.config, asr=replace(self.config.asr, automatic_paragraphs=False))
         if warmup:
             self.engine.warmup()
             self._prime_audio()
@@ -93,6 +102,8 @@ class TranscriptionApp:
         if self.engine.loaded and self.engine.language == config.asr.tinyasr_language and (
             self.engine.language != "auto" or self.engine.candidates == config.asr.tinyasr_candidates
         ):
+            if self.config.asr.automatic_paragraphs != config.asr.automatic_paragraphs:
+                self.engine.set_automatic_paragraphs(config.asr.automatic_paragraphs)
             self.engine.set_threads(config.asr.threads)
             self.config = config
             return

@@ -1,6 +1,6 @@
 """Manage shared TinyASR downloads without disturbing the running engine."""
 
-from wispo.asr.packs import LANGUAGES, TINYASR_LID, TINYASR_VAD
+from wispo.asr.packs import LANGUAGES, TINYASR_LID, TINYASR_PAR, TINYASR_VAD
 from wispo.models import language_file
 from wispo.paths import model_dir
 
@@ -12,12 +12,15 @@ def pack_names() -> dict[str, str]:
     return {
         **{path: ", ".join(labels) for path, labels in names.items()},
         TINYASR_LID: "Auto-detect languages",
+        TINYASR_PAR: "Automatic paragraphs · TinyPar",
         TINYASR_VAD: "Voice detection · shared by all packs",
     }
 
 
-def required_files(language, candidates):
+def required_files(language, candidates, automatic_paragraphs=False):
     files = {language_file(language), TINYASR_VAD}
+    if automatic_paragraphs:
+        files.add(TINYASR_PAR)
     if language == "auto":
         files.update(language_file(code) for code in (candidates or LANGUAGES))
     return files
@@ -44,11 +47,11 @@ def show_packs(settings):
     def protected():
         saved = settings._config.asr
         selected = [c for c, check in settings._tiny_checks.items() if check.get_active()]
-        return required_files(saved.tinyasr_language, saved.tinyasr_candidates) | required_files(
-            settings._tiny_code(), selected
-        )
+        return required_files(
+            saved.tinyasr_language, saved.tinyasr_candidates, saved.automatic_paragraphs
+        ) | required_files(settings._tiny_code(), selected, settings._paragraphs.get_active())
 
-    def refresh(message="Switch languages before removing a pack in use."):
+    def refresh(message="Switch languages or disable a feature before removing its pack."):
         while child := actions.get_first_child():
             actions.remove(child)
         done = gtk.Button(label="Done", css_classes=["btn-pill"])
@@ -106,6 +109,7 @@ def show_packs(settings):
                 settings._tiny_choices.remove(check)
                 del settings._tiny_checks[code]
         settings._refresh_tiny_pack()
+        settings._refresh_paragraphs()
         settings._refresh_footer_status()
         refresh("Pack removed.")
 

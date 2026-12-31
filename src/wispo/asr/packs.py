@@ -6,6 +6,7 @@ TelegramMessenger/TinyASR revision in models.py.
 
 TINYASR_VAD = "silero_vad.onnx"
 TINYASR_LID = "tinylid.bin"
+TINYASR_PAR = "tinypar.tpar"
 
 # A pack may include multiple languages and writing systems. Use the
 # dedicated Bengali and Persian models where more than one is available.
@@ -107,6 +108,7 @@ LANGUAGES: dict[str, tuple[str, str]] = {
 }
 
 PACK_FILES: dict[str, tuple[int, str]] = {
+    TINYASR_PAR: (714826, "cc84c450dd4e4fd84932e09f1e4154cced22ce2026a2e949d26ceeca072a4d50"),
     "am.tzf": (36730123, "51a75b6df8bdc1b1d220015c5a9849499dfe63b8e1c59b7e9d4fa5777f6bb827"),
     "ar.tzf": (31288180, "ab77dcb6a17fd2b4b0d0ecf1534f6b1147ab28dbabcd6e5a4c4340bdd5eeb4e3"),
     "be.tzf": (36771925, "550c75a2e67f7d9a8f9a294a30d174ea3d4e6823035ce7905581f034c406f744"),

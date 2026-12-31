@@ -39,6 +39,7 @@ class AsrConfig:
     threads: int = 4
     tinyasr_language: str = "en"
     tinyasr_candidates: tuple[str, ...] = ()
+    automatic_paragraphs: bool = False
 
     def __post_init__(self) -> None:
         if self.tinyasr_language != "auto" and self.tinyasr_language not in LANGUAGES:
@@ -47,6 +48,8 @@ class AsrConfig:
             raise ValueError("Unknown automatic detection candidate")
         if type(self.threads) is not int or self.threads < 1:
             raise ValueError("threads must be a positive integer")
+        if not isinstance(self.automatic_paragraphs, bool):
+            raise ValueError("automatic_paragraphs must be a boolean")
 
 
 @dataclass(frozen=True)

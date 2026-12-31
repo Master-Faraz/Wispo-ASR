@@ -1,6 +1,6 @@
 import pytest
 
-from wispo.asr.packs import TINYASR_LID, TINYASR_VAD
+from wispo.asr.packs import TINYASR_LID, TINYASR_PAR, TINYASR_VAD
 from wispo.config import DictionaryEntry
 from wispo.models import language_file
 from wispo.pack_dialog import pack_names, required_files
@@ -13,7 +13,8 @@ def test_shared_packs_protected_by_language_and_candidates():
     assert required_files("auto", ("es", "hi")) == {
         TINYASR_LID, TINYASR_VAD, language_file("es"), language_file("hi")
     }
-    assert required_files("auto", ()) == set(pack_names())
+    assert required_files("auto", ()) == set(pack_names()) - {TINYASR_PAR}
+    assert required_files("auto", (), automatic_paragraphs=True) == set(pack_names())
 
 
 def test_dictionary_round_trip_preserves_existing_rules(tmp_path):

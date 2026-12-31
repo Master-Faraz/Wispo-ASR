@@ -9,20 +9,20 @@ import unicodedata
 # through untouched, including an unresolved auto-detection result.
 _COMMANDS = {
     "en": {
-        "new line": "\n", "new paragraph": "\n\n", "question mark": "?",
+        "new paragraph": "\n\n", "question mark": "?",
         "exclamation point": "!", "exclamation mark": "!", "comma": ",",
         "full stop": ".", "period": ".", "colon": ":", "semicolon": ";",
         "open bracket": "(", "close bracket": ")", "open parenthesis": "(",
         "close parenthesis": ")", "open parentheses": "(", "close parentheses": ")",
     },
     "hi": {
-        "नई लाइन": "\n", "नई पंक्ति": "\n", "नया पैराग्राफ": "\n\n",
+        "नया पैराग्राफ": "\n\n",
         "नया अनुच्छेद": "\n\n", "प्रश्न चिह्न": "?", "प्रश्न चिन्ह": "?",
         "पूर्ण विराम": "।", "अल्पविराम": ",", "विस्मयादिबोधक चिह्न": "!",
         "कोष्ठक खोलें": "(", "कोष्ठक बंद करें": ")",
     },
     "es": {
-        "nueva línea": "\n", "nuevo párrafo": "\n\n", "punto y aparte": "\n\n",
+        "nuevo párrafo": "\n\n", "punto y aparte": "\n\n",
         "signo de interrogación": "?", "signo de exclamación": "!", "coma": ",",
         "punto final": ".", "abrir paréntesis": "(", "cerrar paréntesis": ")",
     },
@@ -49,6 +49,9 @@ def format_spoken(text: str, language: str) -> str:
     lang = language.split("-")[0]
     if not text or lang not in _COMMANDS:
         return text
+    if "\n" in text:
+        # Keep native line and paragraph boundaries intact around spoken commands.
+        return "\n".join(format_spoken(line, lang) for line in text.split("\n"))
     if lang == "en":
         text = _EMAIL.sub(_email, text)
         if re.fullmatch(r"[^\s@]+@[^\s@]+\.", text):

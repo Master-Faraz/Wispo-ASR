@@ -261,6 +261,10 @@ def _listen(
                 settings.set_loading_progress(0, "Download a language pack in General", "")
                 settings._idle(settings._status_label.set_text, str(exc))
         else:
+            if config.asr.automatic_paragraphs and not app.config.asr.automatic_paragraphs:
+                if settings is not None:
+                    settings._idle(settings.restore_settings, config, app.config)
+                config = app.config
             if settings is not None:
                 settings.set_model_loaded(app.engine.system_info())
             if setup is None or not setup.active:

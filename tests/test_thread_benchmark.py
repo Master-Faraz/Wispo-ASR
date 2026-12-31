@@ -65,6 +65,7 @@ def test_paced_replay_measures_full_finish_and_process_cpu_separately(monkeypatc
 
 def test_worker_preserves_candidates_and_returns_only_metrics(monkeypatch, capsys):
     request = {"threads": 2, "language": "auto", "candidates": ["hi", "es"], "wav": str(bench.SAMPLE_WAV)}
+    request["automatic_paragraphs"] = True
     monkeypatch.setattr(bench.sys, "stdin", io.StringIO(json.dumps(request)))
     measure = Mock(return_value=bench.Result(2, 123, 45, 1.25))
     monkeypatch.setattr(bench, "measure", measure)
@@ -73,6 +74,7 @@ def test_worker_preserves_candidates_and_returns_only_metrics(monkeypatch, capsy
     assert path == bench.SAMPLE_WAV
     assert config.asr.tinyasr_language == "auto"
     assert config.asr.tinyasr_candidates == ("hi", "es")
+    assert config.asr.automatic_paragraphs
     assert config.asr.threads == 2
     assert json.loads(capsys.readouterr().out) == {
         "threads": 2, "full_ms": 123, "finish_ms": 45, "cpu_seconds": 1.25,

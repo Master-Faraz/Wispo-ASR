@@ -24,7 +24,7 @@ def _threads(n):
 
 
 class SpeedDialog:
-    def __init__(self, parent, language, candidates, live, current, apply_threads):
+    def __init__(self, parent, language, candidates, live, current, apply_threads, *, automatic_paragraphs=False):
         self.window = Gtk.Window(
             title="Test Speed", transient_for=parent, modal=True,
             destroy_with_parent=True, resizable=False,
@@ -33,7 +33,8 @@ class SpeedDialog:
         self.apply_threads = apply_threads
         self.live = live
         self.counts = thread_counts(os.cpu_count() or 1, current)
-        self.request = {"language": language, "candidates": candidates}
+        self.request = {"language": language, "candidates": candidates,
+                        "automatic_paragraphs": automatic_paragraphs}
         self.process = None
         self.picker = None
         self.results = {}

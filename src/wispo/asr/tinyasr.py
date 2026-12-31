@@ -11,11 +11,15 @@ from pathlib import Path
 import numpy as np
 
 from wispo.config import project_root
-from wispo.asr.packs import LANGUAGES, TINYASR_LID, TINYASR_VAD
+from wispo.asr.packs import LANGUAGES, TINYASR_LID, TINYASR_PAR, TINYASR_VAD
 from wispo.models import language_file
 
 _RATE = 16000
 _PACK_NAMES = {filename for _, filename in LANGUAGES.values()}
+
+
+class TinyParError(RuntimeError):
+    """The optional paragraph pack could not be used."""
 
 
 def _float_samples(block: np.ndarray) -> np.ndarray:
@@ -52,6 +56,7 @@ def _bind(path: Path) -> ct.CDLL:
     if lib.tinyasr_version() != 10:
         raise RuntimeError("Incompatible TinyASR library. Rebuild with scripts/build_tinyasr.sh")
     bind("load_file", ptr, string, string, string, size)
+    bind("set_para", ct.c_int, ptr, ptr, size, string, size)
     bind("set_threads", None, ptr, uint)
     bind("free", None, ptr)
     bind("file_new", ptr, ptr, string, uint, string, size)
@@ -80,9 +85,11 @@ class TinyASREngine:
     def __init__(
         self, model_path: Path, threads: int, lib_path: Path | None = None, *,
         language: str = "en", candidates: tuple[str, ...] = (),
+        automatic_paragraphs: bool = False,
     ) -> None:
         self.language = language
         self.candidates = candidates
+        self.automatic_paragraphs = automatic_paragraphs
         if language != "auto" and model_path.name in _PACK_NAMES:
             model_path = model_path.with_name(language_file(language))
         self.model_path = model_path
@@ -146,11 +153,36 @@ class TinyASREngine:
         )
         if not model:
             raise RuntimeError(err.value.decode(errors="replace"))
-        self._lib.tinyasr_set_threads(model, self.threads)
+        try:
+            self._lib.tinyasr_set_threads(model, self.threads)
+            if self.automatic_paragraphs:
+                self._configure_paragraphs(model, True)
+        except Exception:
+            self._lib.tinyasr_free(model)
+            raise
         if self._model:
             self._lib.tinyasr_free(self._model)
         self._model = model
         self._active_path = path
+
+    def _configure_paragraphs(self, model, enabled: bool) -> None:
+        # TinyASR copies the small TPAR buffer. A null pointer disables it.
+        try:
+            data = self.model_path.with_name(TINYASR_PAR).read_bytes() if enabled else None
+        except OSError as exc:
+            raise TinyParError("Could not read the TinyPar pack") from exc
+        if enabled and not data:
+            raise TinyParError("Empty TinyPar pack")
+        err = ct.create_string_buffer(1024)
+        if not self._lib.tinyasr_set_para(model, data, len(data) if data else 0, err, len(err)):
+            raise TinyParError(f"Could not configure TinyPar: {err.value.decode(errors='replace')}")
+
+    def set_automatic_paragraphs(self, enabled: bool) -> None:
+        if self._session or self._pending:
+            raise RuntimeError("Finish dictation before changing automatic paragraphs")
+        if self._model and self.automatic_paragraphs != enabled:
+            self._configure_paragraphs(self._model, enabled)
+        self.automatic_paragraphs = enabled
 
     def set_threads(self, count: int) -> None:
         """Apply a thread-only change between utterances without reloading weights."""
@@ -271,8 +303,10 @@ class TinyASREngine:
     def _events(self, data: bytes) -> str:
         changed = False
         for event in json.loads(data):
-            if event["type"] == "commit":
-                self.committed = (self.committed + _words(event["words"])).strip()
+            if event["type"] in ("commit", "replace"):
+                # TinyPar revises the entire session once at release.
+                prefix = self.committed if event["type"] == "commit" else ""
+                self.committed = (prefix + _words(event["words"])).strip()
                 self.partial = ""
                 changed = True
             elif event["type"] == "partial":

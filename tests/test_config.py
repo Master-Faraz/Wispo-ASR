@@ -18,6 +18,7 @@ def test_clean_start_ignores_legacy_settings(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("invalid", [
     "asr: {tinyasr_language: unknown}", "asr: {tinyasr_candidates: [bad]}",
+    "asr: {automatic_paragraphs: 'false'}",
     "asr: {threads: 0}", "audio: {sample_rate: 8000}", "asr: {typo: true}",
 ])
 def test_invalid_configuration(tmp_path, invalid):
