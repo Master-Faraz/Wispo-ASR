@@ -1,4 +1,8 @@
-from wispo.desktop import desktop_entry_text
+from unittest.mock import patch
+
+import pytest
+
+from wispo.desktop import autostart_path, desktop_entry_text, read_autostart, set_autostart
 from wispo.status import ICON_NAMES
 
 
@@ -21,6 +25,41 @@ def test_desktop_entry_can_use_the_packaged_launcher():
     assert "-m wispo" not in text
 
 
+@pytest.mark.parametrize("packaged", [True, False])
+def test_startup_mode_round_trip(tmp_path, monkeypatch, packaged):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("WISPO_ASR_PACKAGED", "1" if packaged else "")
+    monkeypatch.setattr("sys.executable", "/my project/bin/python")
+    command = "/usr/bin/wispo-asr" if packaged else '"/my project/bin/python" -m wispo'
+    assert read_autostart() == (False, False)
+    set_autostart(True, background=True)
+    assert f"Exec={command} service --background" in autostart_path().read_text().splitlines()
+    assert read_autostart() == (True, True)
+    set_autostart(True)
+    assert f"Exec={command}" in autostart_path().read_text().splitlines()
+    assert read_autostart() == (True, False)
+    set_autostart(False)
+    assert read_autostart() == (False, False)
+
+
+def test_background_startup_never_reopens_running_settings(monkeypatch):
+    from wispo.cli import main
+
+    monkeypatch.setenv("WISPO_ASR_PACKAGED", "1")
+    with (
+        patch("wispo.service._configure_log"),
+        patch("wispo.service._already_running", side_effect=[False, True, True]),
+        patch("wispo.service._run", return_value=0) as start,
+        patch("wispo.service._call") as call,
+    ):
+        assert main(["service", "--background"]) == 0
+        assert main(["service", "--background"]) == 0
+        start.assert_called_once_with(background=True)
+        call.assert_not_called()
+        assert main([]) == 0
+        call.assert_called_once_with("OpenSettings")
+
+
 def test_status_icon_changes_with_the_recording_state():
     assert ICON_NAMES["idle"] != ICON_NAMES["recording"]
     assert ICON_NAMES["recording"] != ICON_NAMES["processing"]
@@ -30,9 +69,7 @@ def test_desktop_identity_and_token_do_not_replace_wispo(tmp_path, monkeypatch):
     from wispo.desktop import (
         SERVICE_NAME,
         SERVICE_PATH,
-        autostart_path,
         install_desktop_entry,
-        set_autostart,
     )
     from wispo.injection.portal import PortalKeyboard
 

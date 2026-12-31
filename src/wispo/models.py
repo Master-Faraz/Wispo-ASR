@@ -36,8 +36,13 @@ def download_tinypar(cancel_event: threading.Event | None = None) -> Path:
     return _download_files((TINYASR_PAR,), None, cancel_event)
 
 
-def language_download_size(code: str) -> int:
-    return sum(PACK_FILES[name][0] for name in (language_file(code), TINYASR_VAD)
+def _pack_files(code: str, include_tinypar: bool) -> tuple[str, ...]:
+    files = (language_file(code), TINYASR_VAD)
+    return files + (TINYASR_PAR,) if include_tinypar else files
+
+
+def language_download_size(code: str, *, include_tinypar: bool = False) -> int:
+    return sum(PACK_FILES[name][0] for name in _pack_files(code, include_tinypar)
                if not _present(model_dir() / name))
 
 
@@ -49,8 +54,10 @@ def download_model(
     language: str = "en",
     progress=None,
     cancel_event: threading.Event | None = None,
+    *,
+    include_tinypar: bool = False,
 ) -> Path:
-    return _download_files((language_file(language), TINYASR_VAD), progress, cancel_event)
+    return _download_files(_pack_files(language, include_tinypar), progress, cancel_event)
 
 
 def _download_files(names: tuple[str, ...], progress, cancel_event: threading.Event | None) -> Path:

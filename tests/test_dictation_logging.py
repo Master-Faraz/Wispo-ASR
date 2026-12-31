@@ -51,6 +51,25 @@ def test_service_types_dictionary_result_without_logging_dictation(caplog, capsy
     assert "private" not in caplog.text + output.out + output.err
 
 
+def test_background_launch_starts_listener_without_keyboard_prompt():
+    stop = threading.Event()
+    with (
+        patch.dict(sys.modules, {"gi.repository": Mock()}),
+        patch("wispo.service.load_config", return_value=Config()),
+        patch("wispo.application.TranscriptionApp") as app,
+        patch("wispo.hotkey.linux.HoldChord") as hold,
+        patch("wispo.injection.portal.PortalKeyboard") as keyboard,
+    ):
+        hold.return_value.held.is_set.side_effect = [True, False]
+        app.return_value.stop_recording.return_value = "test"
+        keyboard.return_value.insert.side_effect = lambda _: stop.set()
+        _listen(stop, status=None, background=True)
+    app.return_value.load_model.assert_called_once_with(warmup=True)
+    hold.return_value.start.assert_called_once()
+    keyboard.return_value.open.assert_not_called()
+    keyboard.return_value.insert.assert_called_once_with("test")
+
+
 def test_injection_error_does_not_echo_dictation(caplog):
     keyboard = Mock()
     keyboard.insert.side_effect = PortalError("private content")

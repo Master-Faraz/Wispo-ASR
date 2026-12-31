@@ -22,11 +22,12 @@ def settings(tmp_path, monkeypatch):
     s = SettingsApp(Mock(), on_save_config=Mock())
     s._footer = Mock()
     s._tiny_live = toggle(True)
-    s._tiny_preview = toggle(False)
+    s._tiny_preview = toggle(True)
     s._formatting = toggle(False)
-    s._paragraphs = toggle(False)
+    s._paragraphs = toggle(True)
     s._filter_pauses = toggle(False)
     s._autostart = toggle(False)
+    s._startup_background = toggle(False)
     s._tiny_code = Mock(return_value="en")
     s._show_transient_status = Mock()
     s.set_loading_progress = Mock()
@@ -56,11 +57,11 @@ def test_slider_edits_schedule_one_nonrepeating_save(settings, monkeypatch):
 def test_close_flushes_changes_and_cancels_timer(settings, monkeypatch):
     timers = Mock()
     monkeypatch.setitem(sys.modules, "gi.repository", SimpleNamespace(GLib=timers))
-    settings._tiny_preview = toggle(True)
+    settings._tiny_preview = toggle(False)
     settings._schedule_save()
     settings._on_window_close_request()
     timers.source_remove.assert_called_once_with(timers.timeout_add.return_value)
-    assert load_config().streaming.preview
+    assert not load_config().streaming.preview
     assert settings._flush_autosave()
     settings._on_save_config.assert_called_once_with(load_config())
 
@@ -83,11 +84,11 @@ def test_invalid_language_keeps_working_pack_and_saves_other_edits(settings, cod
 
 
 def test_automatic_paragraphs_save_independently(settings):
-    assert not load_config().asr.automatic_paragraphs
-    settings._paragraphs = toggle(True)
+    assert load_config().asr.automatic_paragraphs
+    settings._paragraphs = toggle(False)
     assert settings._save_settings()
     saved = load_config()
-    assert saved.asr.automatic_paragraphs and not saved.streaming.smart_formatting
+    assert not saved.asr.automatic_paragraphs and not saved.streaming.smart_formatting
     settings._on_save_config.assert_called_once_with(saved)
 
 
@@ -126,11 +127,29 @@ def test_rollback_does_not_overwrite_a_newer_shortcut_edit(settings):
     assert load_config().hotkey.keys == ("alt", "space")
 
 
-def test_sign_in_changes_only_update_the_desktop_entry(settings):
+def test_startup_changes_only_update_the_desktop_entry(settings):
     settings._autostart = toggle(True)
     with patch("wispo.settings.save_user_settings") as write, patch("wispo.settings.set_autostart") as startup:
         assert settings._save_settings()
         assert settings._save_settings()
-        startup.assert_called_once_with(True)
+        startup.assert_called_once_with(True, background=False)
+        settings._startup_background = toggle(True)
+        assert settings._save_settings()
+        startup.assert_called_with(True, background=True)
+        settings._autostart = toggle(False)
+        assert settings._save_settings()
+        startup.assert_called_with(False, background=False)
+        assert startup.call_count == 3
         write.assert_not_called()
     settings._on_save_config.assert_not_called()
+
+
+def test_background_startup_failure_can_be_retried(settings):
+    settings._autostart = toggle(True)
+    settings._startup_background = toggle(True)
+    with patch("wispo.settings.set_autostart", side_effect=PermissionError):
+        assert not settings._save_settings()
+    assert settings._saved_autostart == (False, False)
+    assert settings._flush_autosave()
+    assert settings._saved_autostart == (True, True)
+    assert SettingsApp(Mock())._saved_autostart == (True, True)

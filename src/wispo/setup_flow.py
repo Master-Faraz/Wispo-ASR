@@ -7,7 +7,7 @@ from wispo.config import save_user_settings
 from wispo.hotkey.linux import format_chord
 
 _STEPS = (
-    ("Welcome to Wispo ASR", "Choose a spoken language and download its pack once. Your speech is processed locally."),
+    ("Welcome to Wispo ASR", "Choose a spoken language. Click Continue to download any missing files. Wispo processes your speech locally."),
     ("Check your microphone", "Choose an input and click Test Mic. Speak normally and check that the level moves."),
     ("Try your first dictation", "Check keyboard access for typing in other apps. Practice here stays inside Wispo."),
 )
@@ -67,7 +67,7 @@ class SetupFlow:
         self.practice.append(self.instruction)
         self.result = gtk.Label(xalign=0, wrap=True, wrap_mode=2, css_classes=["row-title"])
         self.practice.append(self.result)
-        self.hint = gtk.Label(label="After setup, hold the same shortcut in any text field. Closing Settings keeps Wispo ready.",
+        self.hint = gtk.Label(label="After setup, choose Run in background to keep dictating. Closing the window quits Wispo.",
                               wrap=True, xalign=0, css_classes=["row-sub"])
         body.append(self.hint)
         self.notice = gtk.Label(wrap=True, xalign=0, css_classes=["row-sub"], margin_start=24, margin_end=24)
@@ -90,9 +90,13 @@ class SetupFlow:
 
     def start(self, *_):
         s = self.settings
+        if s._download_cancel_events:
+            s._show_transient_status("Wait for the download to finish.")
+            return
         if not self.active and not s._flush_autosave():
             return
         self.active = True
+        s._refresh_tiny_pack()
         s.recovery.clear()
         s._stop_capture()
         s._stop_mic_test()
@@ -180,13 +184,31 @@ class SetupFlow:
             self.access_button.set_sensitive(not self.shortcut_error and self.access is not True)
             self.access_button.set_label("Granted" if self.access else "Check access")
 
+    def set_downloading(self, busy):
+        self.skip.set_sensitive(not busy)
+        self.next.set_sensitive(not busy)
+        self.next.set_label("Downloading…" if busy else "Continue")
+        if busy:
+            self.notice.set_text("")
+
+    def _language_ready(self):
+        s = self.settings
+        if self.active and self.step == 0 and s._validated_language() is not None and s._flush_autosave():
+            self.show(1)
+
     def advance(self, *_):
         s = self.settings
         if self.step == 0:
             if s._download_cancel_events:
                 self.notice.set_text("Wait for the download to finish.")
-            elif s._validated_language() is not None and s._flush_autosave():
-                self.show(1)
+                return
+            code, candidates = s._language_selection()
+            if code == "auto" and not candidates:
+                self.notice.set_text("Select a language for auto-detection. Download a spoken language first if none are listed.")
+            elif s._pack_download_size():
+                s._download_tiny_pack(s._tiny_download, on_installed=self._language_ready)
+            else:
+                self._language_ready()
         elif self.step == 1:
             s._stop_mic_test()
             if s._flush_autosave():
@@ -215,6 +237,7 @@ class SetupFlow:
         self.clear_trial()
         self.access_requested.clear()
         self.active = False
+        s._refresh_tiny_pack()
         self.panel.set_visible(False)
         for slot, page in ((s._language_slot, self.language), (s._audio_slot, self.mic)):
             child = page.get_first_child()

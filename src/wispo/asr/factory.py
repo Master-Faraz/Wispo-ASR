@@ -13,5 +13,5 @@ def create_engine(config: Config) -> TinyASREngine:
         asr.threads,
         language=asr.tinyasr_language,
         candidates=asr.tinyasr_candidates,
-        automatic_paragraphs=asr.automatic_paragraphs,
+        automatic_paragraphs=asr.use_tinypar,
     )

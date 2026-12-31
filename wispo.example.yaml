@@ -4,9 +4,10 @@ asr:
   threads: 4
   tinyasr_language: en
   tinyasr_candidates: []
+  automatic_paragraphs: true
 streaming:
   tinyasr_live: true
-  preview: false
+  preview: true
 hotkey:
   keys: [ctrl, super]
 dictionary: []

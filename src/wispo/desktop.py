@@ -18,6 +18,7 @@ DESKTOP_ID = f"{APP_ID}.desktop"
 SERVICE_NAME = "org.wispo.ASR.Service"
 SERVICE_PATH = "/" + SERVICE_NAME.replace(".", "/")
 ICON_SIZES = (512, 256, 128, 64, 48, 32, 16)
+_BACKGROUND_ARGS = " service --background"
 
 
 def find_logo_path(root: Path | str | None = None) -> Path | None:
@@ -85,12 +86,16 @@ def desktop_entry_text(
     icon_name: str = APP_ID,
     name: str = "Wispo ASR",
     command: str | None = None,
+    *,
+    background: bool = False,
 ) -> str:
     if command is None:
         executable = python.replace("%", "%%")
         if any(char.isspace() for char in executable):
             executable = f'"{executable}"'
         command = f"{executable} -m wispo"
+    if background:
+        command += _BACKGROUND_ARGS
     return (
         "[Desktop Entry]\n"
         f"Name={name}\n"
@@ -131,9 +136,21 @@ def autostart_path() -> Path:
     return config_dir().parent / "autostart" / DESKTOP_ID
 
 
-def set_autostart(enabled: bool) -> None:
+def read_autostart() -> tuple[bool, bool]:
+    """Return whether startup is enabled and whether it opens in the background."""
+    path = autostart_path()
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return path.is_file(), False
+    background = any(line.startswith("Exec=") and line.rstrip().endswith(_BACKGROUND_ARGS) for line in lines)
+    return True, background
+
+
+def set_autostart(enabled: bool, *, background: bool = False) -> None:
     import os
     import sys
+    import tempfile
     from wispo.config import project_root
 
     path = autostart_path()
@@ -142,4 +159,8 @@ def set_autostart(enabled: bool) -> None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     command = "/usr/bin/wispo-asr" if os.environ.get("WISPO_ASR_PACKAGED") else None
-    path.write_text(desktop_entry_text(sys.executable, str(project_root()), command=command), encoding="utf-8")
+    entry = desktop_entry_text(sys.executable, str(project_root()), command=command, background=background)
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        temp = Path(work) / path.name
+        temp.write_text(entry, encoding="utf-8")
+        temp.replace(path)

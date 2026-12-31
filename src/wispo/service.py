@@ -5,8 +5,7 @@
 Hold the configured shortcut, speak, and release. The finished sentence is
 typed into the focused window via the XDG RemoteDesktop portal.
 
-Closing the settings window hides it; the service continues running in the
-background. Choose Quit in the UI or pass --quit to stop it.
+Use Run in background to hide Settings. Closing the window quits Wispo.
 
 Starting a second instance while the service is already running opens the
 settings window instead of starting another listener.
@@ -39,15 +38,17 @@ def main(argv: list[str] | None = None) -> int:
     _configure_log()
     if "--quit" in args:
         return 0 if _call("Quit") else 1
+    background = "--background" in args
     if _already_running():
-        _call("OpenSettings")
+        if not background:
+            _call("OpenSettings")
         return 0
     if not os.environ.get("WISPO_ASR_PACKAGED"):
         install_desktop_entry(sys.executable, str(project_root()))
-    return _run()
+    return _run(background=background)
 
 
-def _run() -> int:
+def _run(*, background: bool = False) -> int:
     from wispo.desktop import APP_ID
     from wispo.settings import SettingsApp, _load_gtk
     from wispo.status import StatusIcon
@@ -111,7 +112,8 @@ def _run() -> int:
         status.start()
     except RuntimeError as exc:
         logging.error("%s", exc)
-        _call("OpenSettings")
+        if not background:
+            _call("OpenSettings")
         return 0
     except Exception:
         logging.exception("status icon failed")
@@ -140,12 +142,14 @@ def _run() -> int:
         window = settings.build(app)
         ui["window"] = window
         app.hold()
-        window.present()
+        if not background:
+            window.present()
 
     application.connect("activate", on_activate)
     worker = threading.Thread(
         target=_listen,
         args=(stop_event, status, hud, settings, reload_queue, sleep_event, wakeup),
+        kwargs={"background": background},
         name="wispo-listen",
     )
     worker.start()
@@ -189,6 +193,8 @@ def _listen(
     reload_queue: queue.Queue | None = None,
     sleep_event: threading.Event | None = None,
     wakeup: threading.Event | None = None,
+    *,
+    background: bool = False,
 ) -> None:
     from gi.repository import GLib
 
@@ -261,7 +267,8 @@ def _listen(
                 config = app.config
             if settings is not None:
                 settings.set_model_loaded(app.engine.system_info())
-            if setup is None or not setup.active:
+            # On a hidden launch, let the first insertion request portal access.
+            if not background and (setup is None or not setup.active):
                 request_keyboard()
 
         hold = HoldChord(config.hotkey.keys)
@@ -390,7 +397,8 @@ def _listen(
                             # Other preferences can be saved before the first pack is installed.
                             if settings is not None:
                                 settings.set_loading_progress(0, "Download a language pack in General", "")
-                        elif not app.engine.loaded or new_config.asr != config.asr:
+                        elif (not app.engine.loaded or new_config.asr != config.asr
+                              or new_config.asr.use_tinypar != app.engine.automatic_paragraphs):
                             if status is not None:
                                 status.set_state("processing")
                             try:

@@ -85,10 +85,27 @@ def test_tinypar_is_a_separate_verified_download(empty_storage, monkeypatch):
     assert list(model_dir().iterdir()) == [path]
 
 
+def test_existing_language_only_downloads_missing_tinypar(empty_storage, monkeypatch):
+    model_dir().mkdir(parents=True)
+    for name in ("en-ru-uk.tzf", TINYASR_VAD):
+        (model_dir() / name).write_bytes(b"cached")
+    data = gzip.compress(b"TPAR")
+    monkeypatch.setitem(PACK_FILES, TINYASR_PAR, (len(data), hashlib.sha256(data).hexdigest()))
+    assert models.language_download_size("en", include_tinypar=True) == len(data)
+    progress = Mock()
+    with patch("urllib.request.urlopen", return_value=io.BytesIO(data)) as get:
+        download_model("en", include_tinypar=True, progress=progress)
+        download_model("en", include_tinypar=True)
+    get.assert_called_once()
+    assert get.call_args.args[0].full_url.endswith("/tinypar.tpar.gz")
+    progress.assert_called_with(len(data), len(data))
+    assert models.language_download_size("en", include_tinypar=True) == 0
+
+
 def test_paragraphs_follow_pack_changes_and_disable_in_place(empty_storage):
-    engine = create_engine(Config(asr=AsrConfig(automatic_paragraphs=True)))
     model_dir().mkdir(parents=True)
     (model_dir() / TINYASR_PAR).write_bytes(b"TPAR")
+    engine = create_engine(Config())
     lib = engine._lib = Mock()
     lib.tinyasr_load_file.side_effect = [1, 2]
     engine._load_pack(engine.model_path)
@@ -117,9 +134,18 @@ def test_optional_pack_failure_keeps_dictation_available(empty_storage, data):
         lib.tinyasr_load_file.side_effect = [1, 2]
         lib.tinyasr_set_para.return_value = 0
         app.load_model(warmup=False)
-        lib.tinyasr_free.assert_called_once_with(1)
         assert app.engine.loaded and not app.engine.automatic_paragraphs
-        assert not app.config.asr.automatic_paragraphs
+        if data:
+            lib.tinyasr_free.assert_called_once_with(1)
+            assert not app.config.asr.automatic_paragraphs
+        else:
+            lib.tinyasr_free.assert_not_called()
+            assert app.config.asr.automatic_paragraphs
+            (model_dir() / TINYASR_PAR).write_bytes(b"TPAR")
+            lib.tinyasr_set_para.return_value = 1
+            app.reload_model(app.config)
+            assert app.engine.automatic_paragraphs
+            assert lib.tinyasr_load_file.call_count == 1
         app.engine.close()
 
 

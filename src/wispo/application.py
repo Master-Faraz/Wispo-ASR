@@ -102,8 +102,9 @@ class TranscriptionApp:
         if self.engine.loaded and self.engine.language == config.asr.tinyasr_language and (
             self.engine.language != "auto" or self.engine.candidates == config.asr.tinyasr_candidates
         ):
-            if self.config.asr.automatic_paragraphs != config.asr.automatic_paragraphs:
-                self.engine.set_automatic_paragraphs(config.asr.automatic_paragraphs)
+            paragraphs = config.asr.use_tinypar
+            if self.engine.automatic_paragraphs != paragraphs:
+                self.engine.set_automatic_paragraphs(paragraphs)
             self.engine.set_threads(config.asr.threads)
             self.config = config
             return

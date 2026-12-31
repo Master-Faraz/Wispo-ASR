@@ -28,7 +28,7 @@ from wispo.audio.vad import EnergyVad
 from wispo.metrics import process_rss_mb
 from wispo.audio.sources import _node_name, parse_wpctl_sources, resolve_mic
 from wispo.config import DictionaryEntry, HotkeyConfig, config_path, load_config, save_user_settings
-from wispo.desktop import APP_ID, autostart_path, set_autostart
+from wispo.desktop import APP_ID, read_autostart, set_autostart
 from wispo.hotkey.linux import capture_chord, format_chord
 from wispo.models import (
     download_model, download_tinypar, language_download_size, language_installed, tinypar_installed,
@@ -226,7 +226,7 @@ class SettingsApp:
         self._theme_buttons = {}
         self._hotkey_keys = tuple(self._config.hotkey.keys)
         self._dictionary_entries_list = list(self._config.dictionary)
-        self._saved_autostart = autostart_path().is_file()
+        self._saved_autostart = read_autostart()
 
         # Window & shell references
         self.window = None
@@ -276,6 +276,7 @@ class SettingsApp:
 
         # General: System & Performance
         self._autostart = None
+        self._startup_background = None
         self._hardware_threads = int(self._config.asr.threads)
         self._perf_value_lbl = None
         self._perf_chevron = None
@@ -1042,10 +1043,18 @@ class SettingsApp:
         self._paragraph_download.set_label(f"Enable · {_format_bytes(PACK_FILES[TINYASR_PAR][0])}")
 
     def _download_paragraphs(self, button):
+        if self._cancel_download("tinypar", button):
+            return
+        self._tiny_download.set_sensitive(False)
+
         def complete(installed):
+            self._tiny_download.set_sensitive(True)
             self._refresh_paragraphs()
             if installed:
                 self._paragraphs.set_active(True)
+                self._pack_needs_load = True
+                self._schedule_save()
+            self._refresh_tiny_pack()
 
         self._run_download("tinypar", button, download_tinypar, complete, "TinyPar installed.")
 
@@ -1116,16 +1125,22 @@ class SettingsApp:
     def _on_language_changed(self, *_args) -> None:
         self._refresh_tiny_pack()
         self._update_dict_playground()
+        if self.setup.active and not language_installed(self._tiny_code()):
+            return
         self._schedule_save()
 
     def _tiny_code(self) -> str:
         return self._tiny_codes[self._tiny_dropdown.get_selected()]
 
+    def _pack_download_size(self):
+        return language_download_size(self._tiny_code(), include_tinypar=self._paragraphs.get_active())
+
     def _refresh_tiny_pack(self, *_args) -> None:
         code = self._tiny_code()
         installed = language_installed(code)
-        self._tiny_download.set_visible(not installed)
-        size = _format_bytes(language_download_size(code))
+        self._tiny_download.set_visible(not installed and not self.setup.active)
+        missing = self._pack_download_size()
+        size = _format_bytes(missing)
         self._tiny_download.set_label(f"Download {size}")
         auto = code == "auto"
         self._tiny_choices.set_visible(auto)
@@ -1144,45 +1159,73 @@ class SettingsApp:
                 check.connect("toggled", self._schedule_save)
                 self._tiny_choices.attach(check, index % 2, index // 2, 1, 1)
                 self._tiny_checks[candidate] = check
-            prefix = "Download TinyLID first. " if not installed else ""
-            self._tiny_info.set_text(
-                prefix + "Select the languages TinyLID may choose from. Keep the list short for best accuracy."
-            )
+            info = "Select the languages TinyLID may choose from. Keep the list short for best accuracy."
+            if not self._tiny_checks:
+                info = "Download a spoken language first, then return here to set up auto-detection."
         else:
             _, pack = LANGUAGES[code]
             shared = [label for label, filename in LANGUAGES.values() if filename == pack]
-            prefix = "Installed" if installed else "Download required"
-            self._tiny_info.set_text(f"{prefix}: {', '.join(shared)}")
+            prefix = "Installed" if installed else "Language pack"
+            info = f"{prefix} · {', '.join(shared)}"
+        if self.setup.active and missing:
+            info += f"\n{size} download"
+            if self._paragraphs.get_active() and not tinypar_installed():
+                info += " including automatic paragraphs"
+        self._tiny_info.set_text(info)
 
-    def _download_tiny_pack(self, button) -> None:
+    def _download_tiny_pack(self, button, *, on_installed=None) -> None:
+        if self._cancel_download("tinyasr-pack", button):
+            self._tiny_info.set_text("Cancelling download…")
+            return
+        if self._download_cancel_events:
+            return
         code = self._tiny_code()
+        include_tinypar = self._paragraphs.get_active()
+        needs_tinypar = include_tinypar and not tinypar_installed()
+        if self.setup.active and self.setup.step == 0:
+            self.setup.set_downloading(True)
+        button.set_visible(True)
+        self._paragraph_download.set_sensitive(False)
         self._tiny_dropdown.set_sensitive(False)
+        self._tiny_choices.set_sensitive(False)
         self._tiny_download_bar.set_fraction(0.0)
         self._tiny_download_bar.set_visible(True)
         self._tiny_info.set_text("Starting download…")
 
         def complete(installed):
+            if self.setup.active and self.setup.step == 0:
+                self.setup.set_downloading(False)
+            self._paragraph_download.set_sensitive(True)
             self._tiny_dropdown.set_sensitive(True)
+            self._tiny_choices.set_sensitive(True)
             self._tiny_download_bar.set_visible(False)
+            self._refresh_paragraphs()
             self._refresh_tiny_pack()
-            if installed:
-                self._pack_needs_load = self._engine_state != "ready"
+            if installed or (needs_tinypar and language_installed(code)):
+                # A completed speech pack remains usable if TinyPar needs a retry.
+                self._pack_needs_load = needs_tinypar or self._engine_state != "ready"
                 self._schedule_save()
+            if installed and on_installed:
+                on_installed()
 
         def progress(written: int, total: int):
             frac = written / total if total else 0.0
             self._idle(self._update_download_progress, frac)
 
         def download(cancel_event):
-            download_model(language=code, progress=progress, cancel_event=cancel_event)
+            download_model(language=code, progress=progress, cancel_event=cancel_event,
+                           include_tinypar=include_tinypar)
 
         self._run_download("tinyasr-pack", button, download, complete, "Language pack installed.")
 
+    def _cancel_download(self, key, button):
+        if key not in self._download_cancel_events:
+            return False
+        self._download_cancel_events[key].set()
+        button.set_sensitive(False)
+        return True
+
     def _run_download(self, key, button, download, complete, success_message):
-        if key in self._download_cancel_events:
-            self._download_cancel_events[key].set()
-            button.set_sensitive(False)
-            return
         cancel = threading.Event()
         self._download_cancel_events[key] = cancel
         button.set_label("Cancel")
@@ -1190,8 +1233,10 @@ class SettingsApp:
         def done(message, dot_state="ready", installed=False):
             self._download_cancel_events.pop(key, None)
             button.set_sensitive(True)
-            complete(installed)
+            if cancel.is_set():
+                message, dot_state, installed = "Download cancelled.", "ready", False
             self._show_transient_status(message, dot_state=dot_state)
+            complete(installed)
             return False
 
         def work():
@@ -1220,11 +1265,27 @@ class SettingsApp:
         heading.add_css_class("section-heading")
         sec.append(heading)
 
-        self._autostart = gtk.CheckButton(label="Start Wispo ASR at sign-in")
-        self._autostart.add_css_class("wispo-check")
-        self._autostart.set_active(self._saved_autostart)
-        self._autostart.connect("toggled", self._schedule_save)
-        sec.append(self._autostart)
+        enabled, background = self._saved_autostart
+        startup_row = gtk.Box(spacing=16)
+        self._autostart = gtk.CheckButton(label="Launch Wispo ASR on startup", active=enabled,
+                                          css_classes=["wispo-check"])
+        startup_row.append(self._autostart)
+        self._startup_background = gtk.CheckButton(
+            label="Start in background", active=background, visible=enabled,
+            hexpand=True, halign=gtk.Align.END, css_classes=["wispo-check"],
+        )
+        self._startup_background.set_tooltip_text(
+            "Keep Settings hidden on startup. Open Wispo ASR from the app menu to show it."
+        )
+        startup_row.append(self._startup_background)
+        sec.append(startup_row)
+
+        def startup_toggled(button):
+            self._startup_background.set_visible(button.get_active())
+            self._schedule_save()
+
+        self._autostart.connect("toggled", startup_toggled)
+        self._startup_background.connect("toggled", self._schedule_save)
 
         sec.append(self._hairline())
 
@@ -2509,14 +2570,15 @@ class SettingsApp:
         )
         config_changed = new_config != current
         autostart = self._autostart.get_active()
-        startup_changed = autostart != self._saved_autostart
+        background = autostart and self._startup_background.get_active()
+        startup_changed = (autostart, background) != self._saved_autostart
         self._save_error = ""
         if startup_changed:
             try:
-                set_autostart(autostart)
-                self._saved_autostart = autostart
+                set_autostart(autostart, background=background)
+                self._saved_autostart = (autostart, background)
             except OSError:
-                self._save_error = "Could not save the sign-in setting."
+                self._save_error = "Could not save startup settings."
         try:
             if config_changed:
                 save_user_settings(new_config)

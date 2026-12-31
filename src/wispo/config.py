@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from wispo.asr.packs import LANGUAGES
+from wispo.models import tinypar_installed
 from wispo.paths import config_dir
 
 
@@ -39,7 +40,12 @@ class AsrConfig:
     threads: int = 4
     tinyasr_language: str = "en"
     tinyasr_candidates: tuple[str, ...] = ()
-    automatic_paragraphs: bool = False
+    automatic_paragraphs: bool = True
+
+    @property
+    def use_tinypar(self) -> bool:
+        """Keep the preference while a first-run download is still pending."""
+        return self.automatic_paragraphs and tinypar_installed()
 
     def __post_init__(self) -> None:
         if self.tinyasr_language != "auto" and self.tinyasr_language not in LANGUAGES:
@@ -55,7 +61,7 @@ class AsrConfig:
 @dataclass(frozen=True)
 class StreamingConfig:
     tinyasr_live: bool = True
-    preview: bool = False
+    preview: bool = True
     smart_formatting: bool = False
 
     def __post_init__(self) -> None:

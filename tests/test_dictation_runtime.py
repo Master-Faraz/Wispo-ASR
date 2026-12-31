@@ -92,9 +92,12 @@ def test_thread_change_reuses_engine(recording):
     assert app.config == new_config
 
 
-def test_paragraph_toggle_reuses_loaded_engine(recording):
+def test_paragraph_toggle_reuses_loaded_engine(recording, monkeypatch):
+    monkeypatch.setattr("wispo.config.tinypar_installed", lambda: True)
     app = recording
     app.engine.language = "en"
+    app.engine.automatic_paragraphs = False
+    app.config = replace(app.config, asr=replace(app.config.asr, automatic_paragraphs=False))
     config = replace(app.config, asr=replace(app.config.asr, automatic_paragraphs=True))
     app.reload_model(config)
     app.engine.set_automatic_paragraphs.assert_called_once_with(True)

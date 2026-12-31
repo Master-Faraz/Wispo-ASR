@@ -282,10 +282,11 @@ def download_main(argv: list[str]) -> int:
         for code, (label, _) in LANGUAGES.items():
             print(f"{code:20} {label}")
         return 0
+    include_tinypar = load_config().asr.automatic_paragraphs
     for code in args.codes or ["en"]:
         if code != "auto" and code not in LANGUAGES:
             parser.error(f"Unknown language {code}. Use download --list for available codes.")
-        print(download_model(code))
+        print(download_model(code, include_tinypar=include_tinypar))
     return 0
 
 
