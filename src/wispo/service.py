@@ -139,12 +139,6 @@ def _run() -> int:
 
         window = settings.build(app)
         ui["window"] = window
-
-        def keep_running(*_args) -> bool:
-            window.set_visible(False)
-            return True
-
-        window.connect("close-request", keep_running)
         app.hold()
         window.present()
 

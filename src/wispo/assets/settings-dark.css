@@ -19,6 +19,7 @@
 .text-ready { color: #60db8d; }
 .text-warn { color: #ffbd63; }
 .text-error, button.btn-quiet, button.btn-quiet:hover { color: #ff938d; }
+button.btn-background:hover { background-color: rgba(241, 90, 36, 0.28); }
 switch.wispo-switch:not(:checked), scale.wispo-scale trough {
     background-color: var(--border-control);
     border-color: var(--border-strong);

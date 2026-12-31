@@ -93,6 +93,12 @@ SVG_ICONS = {
         '<path d="M3 3L11 11M11 3L3 11" stroke="#2f2f34" stroke-width="1.15" stroke-linecap="round"/>'
         "</svg>"
     ),
+    "bg_hide": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16" fill="none">'
+        '<rect x="2" y="2.5" width="12" height="11" rx="2.2" stroke="#f15a24" stroke-width="1.35"/>'
+        '<path d="M5.5 6L9.5 10M9.5 10H6.3M9.5 10V6.8" stroke="#f15a24" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>'
+        "</svg>"
+    ),
     "rec_dot": (
         '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8">'
         '<circle cx="4" cy="4" r="3.5" fill="#f15a24"/>'
@@ -598,9 +604,9 @@ class SettingsApp:
         close_btn.add_css_class("win-ctrl")
         close_btn.add_css_class("win-ctrl-close")
         close_btn.set_child(self._make_svg("win_close"))
-        close_btn.set_tooltip_text("Hide to background (Wispo ASR stays active)")
+        close_btn.set_tooltip_text("Quit Wispo ASR and stop listening")
         close_btn.set_cursor_from_name("pointer")
-        close_btn.connect("clicked", self._on_window_close_request)
+        close_btn.connect("clicked", self._on_quit_clicked)
 
         controls.append(min_btn)
         controls.append(max_btn)
@@ -657,7 +663,7 @@ class SettingsApp:
             decode, start, end = self.last_timings
             line("Last dictation · after shortcut release", "row-title")
             line(f"Recognition finished in {decode} ms\nInsertion started at {start} ms and finished at {end} ms")
-        line("Closing Settings keeps dictation ready. Quit stops Wispo.")
+        line("Run in background keeps dictation ready. Closing the window stops Wispo.")
         line("Multiline text and some languages use a temporary paste. Clipboard history may retain this text.")
         popover.set_child(content)
 
@@ -684,13 +690,18 @@ class SettingsApp:
         details.set_popover(popover)
         footer.append(details)
 
-        quit_btn = gtk.Button(label="Quit")
-        quit_btn.add_css_class("btn-quiet")
-        quit_btn.set_valign(gtk.Align.CENTER)
-        quit_btn.set_tooltip_text("Quit Wispo ASR completely and stop background listening")
-        quit_btn.set_cursor_from_name("pointer")
-        quit_btn.connect("clicked", self._on_quit_clicked)
-        footer.append(quit_btn)
+        bg_btn = gtk.Button()
+        bg_btn.add_css_class("btn-background")
+        bg_btn.set_valign(gtk.Align.CENTER)
+        bg_btn.set_tooltip_text("Hide window and keep listening in the background")
+        bg_btn.set_cursor_from_name("pointer")
+        bg_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
+        bg_box.set_valign(gtk.Align.CENTER)
+        bg_box.append(self._make_svg("bg_hide", pixel_size=14))
+        bg_box.append(gtk.Label(label="Run in background"))
+        bg_btn.set_child(bg_box)
+        bg_btn.connect("clicked", self._on_run_in_background)
+        footer.append(bg_btn)
 
         return footer
 
@@ -725,7 +736,7 @@ class SettingsApp:
             self.window.maximize()
             self._update_maximized_state(True)
 
-    def _on_window_close_request(self, *_args) -> bool:
+    def _on_run_in_background(self, *_args) -> None:
         self._flush_autosave()
         self._stop_mic_test()
         self._stop_capture()
@@ -733,6 +744,9 @@ class SettingsApp:
             self.setup.leave()
         if self.window:
             self.window.set_visible(False)
+
+    def _on_window_close_request(self, *_args) -> bool:
+        self._on_quit_clicked()
         return True
 
     def _on_quit_clicked(self, *_args) -> None:

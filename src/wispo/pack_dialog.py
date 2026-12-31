@@ -37,7 +37,11 @@ def show_packs(settings):
     window.set_child(root)
     heading = gtk.Label(xalign=0, css_classes=["section-heading"])
     root.append(heading)
-    scroller = gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=gtk.PolicyType.NEVER)
+    scroller = gtk.ScrolledWindow(
+        vexpand=True,
+        hscrollbar_policy=gtk.PolicyType.NEVER,
+        vscrollbar_policy=gtk.PolicyType.EXTERNAL,
+    )
     root.append(scroller)
     info = gtk.Label(xalign=0, wrap=True, css_classes=["row-sub"])
     root.append(info)
