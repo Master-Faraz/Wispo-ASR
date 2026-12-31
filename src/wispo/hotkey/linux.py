@@ -45,6 +45,7 @@ _MODIFIER_GROUPS = {
     "super": META_CODES,
 }
 _SINGLE_KEYS = {
+    "rightctrl": KEY_CODES["rightctrl"],
     "esc": 1,
     "1": 2,
     "2": 3,
@@ -91,6 +92,7 @@ _SINGLE_KEYS = {
 }
 _MODIFIER_ORDER = ("shift", "ctrl", "alt", "super")
 _LABELS = {
+    "rightctrl": "Right Ctrl",
     "shift": "Shift",
     "ctrl": "Ctrl",
     "alt": "Alt",

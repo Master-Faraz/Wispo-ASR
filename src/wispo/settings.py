@@ -226,13 +226,17 @@ class SettingsApp:
         self._speed_dialog = None
         self._max_btn_icon = None
         self._main_stack = None
+        self._footer = None
         self._tab_buttons: dict[str, object] = {}
 
         # Footer / engine status references
         self._status_label = gtk.Label(xalign=0, ellipsize=3)  # Pango.EllipsizeMode.END
         self._status_dot = None
         self._loading_pbar = None
-        self._save_btn = None
+        self._autosave_id = None
+        self._save_error = ""
+        self._language_notice = ""
+        self._restoring = False
         self._engine_state = "initializing"
         self._engine_title = "Loading Engine..."
         self._engine_sub = ""
@@ -411,7 +415,7 @@ class SettingsApp:
     def _choose_theme(self, button, theme) -> None:
         if not button.get_active() or theme == self._config.theme:
             return
-        # Persist appearance immediately without committing other draft changes.
+        # Appearance also works before a language pack is installed.
         updated = replace(self._config, theme=theme)
         try:
             save_user_settings(updated)
@@ -445,48 +449,23 @@ class SettingsApp:
 
         def _restore():
             self._transient_status_id = None
+            if self.setup.active and self.setup.notice.get_text() == message:
+                self.setup.notice.set_text(self._save_error or self._language_notice)
             self._refresh_footer_status()
             return False
 
         self._transient_status_id = GLib.timeout_add(timeout_ms, _restore)
 
-    def _is_dirty(self) -> bool:
-        if self._tiny_dropdown is None or self._tiny_live is None or self._autostart is None:
-            return False
-        cfg = self._config
-        code = self._tiny_code()
-        candidates = tuple(k for k, check in self._tiny_checks.items() if check.get_active())
-        saved = cfg.asr.tinyasr_candidates or tuple(self._tiny_checks)
-        candidates_dirty = code == "auto" and set(candidates) != set(saved)
-        return any((
-            self._pack_needs_load,
-            self._hardware_threads != cfg.asr.threads,
-            code != cfg.asr.tinyasr_language,
-            candidates_dirty,
-            self._tiny_live.get_active() != cfg.streaming.tinyasr_live,
-            self._tiny_preview.get_active() != cfg.streaming.preview,
-            self._formatting.get_active() != cfg.streaming.smart_formatting,
-            self._selected_audio_device != cfg.audio.device,
-            self._filter_pauses is not None and self._filter_pauses.get_active() != cfg.vad.filter_pauses,
-            round(self._vad_rms_threshold, 4) != round(cfg.vad.rms_threshold, 4),
-            self._vad_hangover_ms != cfg.vad.hangover_ms,
-            round(self._vad_highpass_hz, 1) != round(cfg.vad.highpass_hz, 1),
-            tuple(k.lower() for k in self._hotkey_keys) != tuple(k.lower() for k in cfg.hotkey.keys),
-            tuple(self._dictionary_entries_list) != tuple(cfg.dictionary),
-            self._autostart.get_active() != self._saved_autostart,
-        ))
-
     def _refresh_footer_status(self) -> None:
-        dirty = self._is_dirty()
-        if self._save_btn is not None:
-            self._save_btn.set_visible(dirty)
-
         if self._transient_status_id is not None:
             return
 
-        if dirty:
+        if self._save_error:
+            self._set_dot_state("error")
+            self._status_label.set_text(self._save_error)
+        elif self._language_notice:
             self._set_dot_state("dirty")
-            self._status_label.set_text("Unsaved changes")
+            self._status_label.set_text(self._language_notice)
         elif self._engine_state == "ready":
             self._set_dot_state("ready")
             self._status_label.set_text("Ready  ⓘ")
@@ -494,9 +473,6 @@ class SettingsApp:
             self._set_dot_state("loading")
             pct = f" · {self._loading_percent}%" if self._loading_percent > 0 else ""
             self._status_label.set_text(f"{self._engine_title}{pct}")
-
-    def _mark_dirty_check(self, *_args) -> None:
-        self._refresh_footer_status()
 
     # -------------------------------------------------------------------------
     # Window Shell
@@ -516,6 +492,7 @@ class SettingsApp:
         window.set_decorated(False)
         window.add_css_class("wispo-window")
         self.window = window
+        app.connect("shutdown", lambda *_: self._flush_autosave())
         app.connect("shutdown", self._close_speed_dialog)
 
         self._status_label.set_ellipsize(Pango.EllipsizeMode.END)
@@ -705,15 +682,6 @@ class SettingsApp:
         details.set_popover(popover)
         footer.append(details)
 
-        save_btn = gtk.Button(label="Save")
-        save_btn.add_css_class("btn-accent")
-        save_btn.set_valign(gtk.Align.CENTER)
-        save_btn.set_cursor_from_name("pointer")
-        save_btn.set_visible(False)
-        save_btn.connect("clicked", self._save)
-        self._save_btn = save_btn
-        footer.append(save_btn)
-
         quit_btn = gtk.Button(label="Quit")
         quit_btn.add_css_class("btn-quiet")
         quit_btn.set_valign(gtk.Align.CENTER)
@@ -756,6 +724,7 @@ class SettingsApp:
             self._update_maximized_state(True)
 
     def _on_window_close_request(self, *_args) -> bool:
+        self._flush_autosave()
         self._stop_mic_test()
         self._stop_capture()
         if self.setup.active:
@@ -765,6 +734,7 @@ class SettingsApp:
         return True
 
     def _on_quit_clicked(self, *_args) -> None:
+        self._flush_autosave()
         for ev in list(self._download_cancel_events.values()):
             ev.set()
         self._stop_mic_test()
@@ -888,7 +858,7 @@ class SettingsApp:
         reset_btn.add_css_class("btn-pill")
         reset_btn.set_valign(gtk.Align.CENTER)
         reset_btn.set_cursor_from_name("pointer")
-        reset_btn.connect("clicked", lambda *_args: self._reset_ptt_default())
+        reset_btn.connect("clicked", lambda *_args: self._set_shortcut(("ctrl", "super")))
         row.append(reset_btn)
 
         record_btn = gtk.Button()
@@ -916,7 +886,7 @@ class SettingsApp:
             chip = gtk.Button(label=p_label)
             chip.add_css_class("preset-chip")
             chip.set_cursor_from_name("pointer")
-            chip.connect("clicked", lambda *_args, k=p_keys, n=p_label: self._select_ptt_preset(k, n))
+            chip.connect("clicked", lambda *_args, k=p_keys: self._set_shortcut(k))
             self._ptt_preset_btns[p_id] = (chip, p_keys)
             flow.append(chip)
         sec.append(flow)
@@ -949,7 +919,7 @@ class SettingsApp:
                     plus.add_css_class("keycap-plus")
                     plus.set_valign(gtk.Align.CENTER)
                     self._ptt_hotkey_box.append(plus)
-                text = key.upper() if key.lower() in ("ctrl", "f23") else key.capitalize()
+                text = key.upper() if key.lower() in ("ctrl", "f23") else format_chord((key,))
                 chip = gtk.Label(label=text)
                 chip.add_css_class("keycap")
                 chip.set_valign(gtk.Align.CENTER)
@@ -962,20 +932,11 @@ class SettingsApp:
             else:
                 chip.remove_css_class("preset-chip-active")
 
-    def _reset_ptt_default(self) -> None:
-        self._hotkey_keys = ("ctrl", "super")
-        self._render_hotkey_chips()
-        self._refresh_footer_status()
-        if self._ptt_status_lbl:
-            self._ptt_status_lbl.set_visible(False)
-
-    def _select_ptt_preset(self, keys: tuple[str, ...], name: str) -> None:
+    def _set_shortcut(self, keys: tuple[str, ...]) -> None:
         self._hotkey_keys = keys
         self._render_hotkey_chips()
-        self._refresh_footer_status()
-        if self._ptt_status_lbl:
-            self._ptt_status_lbl.set_text(f"Selected {name}. Click Save to apply.")
-            self._ptt_status_lbl.set_visible(True)
+        self._ptt_status_lbl.set_visible(False)
+        self._schedule_save()
 
     def _build_behavior_section(self):
         gtk = self.gtk
@@ -1027,17 +988,17 @@ class SettingsApp:
         self._formatting.set_tooltip_text(
             "Try “new paragraph”, “question mark” or “faraz at gmail dot com” in Dictionary."
         )
-        self._formatting.connect("notify::active", self._mark_dirty_check)
+        self._formatting.connect("notify::active", self._schedule_save)
         self._formatting.connect("notify::active", self._update_dict_playground)
         format_row.append(self._formatting)
         sec.append(format_row)
 
         def _on_live_toggled(toggle, _pspec):
             self._tiny_preview.set_sensitive(toggle.get_active())
-            self._refresh_footer_status()
+            self._schedule_save()
 
         self._tiny_live.connect("notify::active", _on_live_toggled)
-        self._tiny_preview.connect("notify::active", self._mark_dirty_check)
+        self._tiny_preview.connect("notify::active", self._schedule_save)
         return sec
 
     def _build_language_section(self):
@@ -1107,7 +1068,7 @@ class SettingsApp:
     def _on_language_changed(self, *_args) -> None:
         self._refresh_tiny_pack()
         self._update_dict_playground()
-        self._refresh_footer_status()
+        self._schedule_save()
 
     def _tiny_code(self) -> str:
         return self._tiny_codes[self._tiny_dropdown.get_selected()]
@@ -1132,7 +1093,7 @@ class SettingsApp:
                 check = self.gtk.CheckButton(label=LANGUAGES[candidate][0])
                 check.add_css_class("wispo-check")
                 check.set_active(not enabled or candidate in enabled)
-                check.connect("toggled", self._mark_dirty_check)
+                check.connect("toggled", self._schedule_save)
                 self._tiny_choices.attach(check, index % 2, index // 2, 1, 1)
                 self._tiny_checks[candidate] = check
             prefix = "Download TinyLID first. " if not installed else ""
@@ -1166,9 +1127,9 @@ class SettingsApp:
             self._tiny_dropdown.set_sensitive(True)
             self._tiny_download_bar.set_visible(False)
             self._refresh_tiny_pack()
-            if installed and self._engine_state != "ready":
-                self._pack_needs_load = True
-            self._refresh_footer_status()
+            if installed:
+                self._pack_needs_load = self._engine_state != "ready"
+                self._schedule_save()
             self._show_transient_status(message, dot_state=dot_state)
             return False
 
@@ -1205,7 +1166,7 @@ class SettingsApp:
         self._autostart = gtk.CheckButton(label="Start Wispo ASR at sign-in")
         self._autostart.add_css_class("wispo-check")
         self._autostart.set_active(self._saved_autostart)
-        self._autostart.connect("toggled", self._mark_dirty_check)
+        self._autostart.connect("toggled", self._schedule_save)
         sec.append(self._autostart)
 
         sec.append(self._hairline())
@@ -1308,7 +1269,7 @@ class SettingsApp:
             self._hw_threads_val_lbl.set_text(str(val))
         if self._perf_value_lbl:
             self._perf_value_lbl.set_text(self._thread_summary_text())
-        self._refresh_footer_status()
+        self._schedule_save()
 
     def _test_speed(self, *_args) -> None:
         from wispo.speed_dialog import SpeedDialog
@@ -1469,7 +1430,7 @@ class SettingsApp:
             self._stop_mic_test()
             self._start_mic_test()
 
-        self._refresh_footer_status()
+        self._schedule_save()
 
     def _build_level_section(self):
         gtk = self.gtk
@@ -1508,7 +1469,7 @@ class SettingsApp:
         row.append(description)
         self._filter_pauses = gtk.Switch(active=self._config.vad.filter_pauses, valign=gtk.Align.CENTER)
         self._filter_pauses.add_css_class("wispo-switch")
-        self._filter_pauses.connect("notify::active", self._mark_dirty_check)
+        self._filter_pauses.connect("notify::active", self._schedule_save)
         row.append(self._filter_pauses)
         sec.append(row)
 
@@ -1741,21 +1702,21 @@ class SettingsApp:
         self._sync_vad_preset_highlight()
         if self._meter_area:
             self._meter_area.queue_draw()
-        self._refresh_footer_status()
+        self._schedule_save()
 
     def _on_hangover_scale_changed(self, scale) -> None:
         val = int(scale.get_value())
         self._vad_hangover_ms = val
         if self._hangover_val_lbl:
             self._hangover_val_lbl.set_text(f"{val} ms")
-        self._refresh_footer_status()
+        self._schedule_save()
 
     def _on_highpass_scale_changed(self, scale) -> None:
         val = scale.get_value()
         self._vad_highpass_hz = val
         if self._highpass_val_lbl:
             self._highpass_val_lbl.set_text(f"{int(val)} Hz")
-        self._refresh_footer_status()
+        self._schedule_save()
 
     def _apply_vad_preset(self, rms: float, hangover: int, highpass: float, _name: str) -> None:
         self._vad_rms_threshold = rms
@@ -1772,7 +1733,7 @@ class SettingsApp:
         self._sync_vad_preset_highlight()
         if self._meter_area:
             self._meter_area.queue_draw()
-        self._refresh_footer_status()
+        self._schedule_save()
 
     def _toggle_mic_test(self, *_args) -> None:
         if self._is_testing_mic:
@@ -1977,7 +1938,7 @@ class SettingsApp:
 
         self._refresh_dict_rules()
         self._update_dict_playground()
-        self._refresh_footer_status()
+        self._schedule_save()
 
     def _build_dict_rules_section(self):
         gtk = self.gtk
@@ -2053,7 +2014,7 @@ class SettingsApp:
                 self._dictionary_entries_list = merged
                 self._refresh_dict_rules()
                 self._update_dict_playground()
-                self._refresh_footer_status()
+                self._schedule_save()
                 self._show_transient_status(f"Added {len(merged) - len(entries)} rules. Existing phrases kept.")
         except (TypeError, ValueError, RecursionError):
             self._show_transient_status("Invalid dictionary. Choose a Wispo JSON export.", "error")
@@ -2136,14 +2097,14 @@ class SettingsApp:
             self._dictionary_entries_list[idx] = DictionaryEntry(phrase=e.phrase, replacement=e.replacement, enabled=is_active)
             self._refresh_dict_rules()
             self._update_dict_playground()
-            self._refresh_footer_status()
+            self._schedule_save()
 
     def _delete_dict_entry(self, idx: int) -> None:
         if 0 <= idx < len(self._dictionary_entries_list):
             self._dictionary_entries_list.pop(idx)
             self._refresh_dict_rules()
             self._update_dict_playground()
-            self._refresh_footer_status()
+            self._schedule_save()
 
     def _build_dict_playground_section(self):
         gtk = self.gtk
@@ -2349,12 +2310,7 @@ class SettingsApp:
                 self._ptt_status_lbl.set_visible(True)
             return False
 
-        self._hotkey_keys = keys
-        self._render_hotkey_chips()
-        self._refresh_footer_status()
-        if self._ptt_status_lbl:
-            self._ptt_status_lbl.set_text(f"Assigned to {format_chord(keys)}. Click Save to apply.")
-            self._ptt_status_lbl.set_visible(True)
+        self._set_shortcut(keys)
         return False
 
     def _shortcut_failed(self, message: str) -> bool:
@@ -2367,6 +2323,31 @@ class SettingsApp:
     # -------------------------------------------------------------------------
     # Settings Persistence
     # -------------------------------------------------------------------------
+    def _schedule_save(self, *_args) -> None:
+        """Group rapid edits, especially slider motion, into one write and reload."""
+        if self._restoring or self._footer is None:
+            return
+        from gi.repository import GLib
+
+        if self._autosave_id is not None:
+            GLib.source_remove(self._autosave_id)
+        self._autosave_id = GLib.timeout_add(300, self._autosave)
+
+    def _autosave(self) -> bool:
+        self._autosave_id = None
+        self._save_settings()
+        return False  # GLib timers repeat if the callback returns True.
+
+    def _flush_autosave(self) -> bool:
+        if self._autosave_id is None and not self._save_error:
+            return True
+        if self._autosave_id is not None:
+            from gi.repository import GLib
+
+            GLib.source_remove(self._autosave_id)
+            self._autosave_id = None
+        return self._save_settings()
+
     def restore_settings(self, requested, restored) -> None:
         # The header and setup can independently save while the engine loads.
         ui = dict(theme=self._config.theme, setup_complete=self._config.setup_complete)
@@ -2374,49 +2355,75 @@ class SettingsApp:
             return
         restored = replace(restored, **ui)
         self._config = restored
-        self._hotkey_keys = restored.hotkey.keys
-        self._render_hotkey_chips()
-        asr = restored.asr
-        self._hw_threads_scale.set_value(asr.threads)
-        self._tiny_dropdown.set_selected(self._tiny_codes.index(asr.tinyasr_language))
-        for code, check in self._tiny_checks.items():
-            check.set_active(not asr.tinyasr_candidates or code in asr.tinyasr_candidates)
+        # Only revert failed controls. A newer edit may still be waiting for
+        # the autosave timer when the listener reports a failed reload.
+        self._restoring = True
+        try:
+            if requested.hotkey != restored.hotkey and self._hotkey_keys == requested.hotkey.keys:
+                self._hotkey_keys = restored.hotkey.keys
+                self._render_hotkey_chips()
+            if requested.audio != restored.audio and self._selected_audio_device == requested.audio.device:
+                self._selected_audio_device = restored.audio.device
+                self._render_device_rows()
+            if requested.asr != restored.asr:
+                asr = restored.asr
+                if self._hardware_threads == requested.asr.threads:
+                    self._hw_threads_scale.set_value(asr.threads)
+                code, candidates = self._language_selection()
+                saved = requested.asr.tinyasr_candidates or tuple(self._tiny_checks)
+                if code == requested.asr.tinyasr_language and (code != "auto" or set(candidates) == set(saved)):
+                    self._tiny_dropdown.set_selected(self._tiny_codes.index(asr.tinyasr_language))
+                    for code, check in self._tiny_checks.items():
+                        check.set_active(not asr.tinyasr_candidates or code in asr.tinyasr_candidates)
+        finally:
+            self._restoring = False
         try:
             save_user_settings(restored)
         except OSError:
             self._show_transient_status("Restored in memory. Could not save.", dot_state="error", timeout_ms=5000)
             return
-        self._refresh_footer_status()
         self._show_transient_status("Could not apply. Restored previous settings.", dot_state="error", timeout_ms=5000)
 
-    def _validated_language(self) -> tuple[str, tuple[str, ...]] | None:
-        code = self._tiny_code()
-        candidates = tuple(k for k, check in self._tiny_checks.items() if check.get_active())
-        if not tinyasr_library_path().is_file():
-            self._show_transient_status("Build TinyASR first: scripts/build_tinyasr.sh", dot_state="error", timeout_ms=5000)
-            return None
-        if not language_installed(code):
-            self._show_transient_status("Download the selected language pack first.", dot_state="error", timeout_ms=4000)
-            return None
-        if code == "auto" and not candidates:
-            self._show_transient_status("Select at least one language for auto-detect.", dot_state="error", timeout_ms=4000)
-            return None
-        return code, candidates
+    def _language_selection(self) -> tuple[str, tuple[str, ...]]:
+        return self._tiny_code(), tuple(k for k, check in self._tiny_checks.items() if check.get_active())
 
-    def _save(self, *_args) -> bool:
-        selection = self._validated_language()
-        if selection is None:
-            return False
-        code, candidates = selection
+    def _language_error(self, code, candidates) -> str:
+        if not tinyasr_library_path().is_file():
+            return "Build TinyASR first with scripts/build_tinyasr.sh"
+        if not language_installed(code):
+            return "Download the selected language pack to use it."
+        if code == "auto" and not candidates:
+            return "Select at least one language for auto-detect."
+        return ""
+
+    def _validated_language(self) -> tuple[str, tuple[str, ...]] | None:
+        selection = self._language_selection()
+        error = self._language_error(*selection)
+        if error:
+            self._show_transient_status(error, dot_state="error", timeout_ms=4000)
+            return None
+        return selection
+
+    def _save_settings(self) -> bool:
         current = self._config
+        asr = replace(current.asr, threads=self._hardware_threads)
+        code, candidates = self._language_selection()
+        saved = asr.tinyasr_candidates or tuple(self._tiny_checks)
+        changed = code != asr.tinyasr_language or (code == "auto" and set(candidates) != set(saved))
+        self._language_notice = ""
+        if changed or self._pack_needs_load:
+            # An incomplete language selection must not block unrelated edits.
+            self._language_notice = self._language_error(code, candidates)
+            if not self._language_notice:
+                asr = replace(
+                    asr,
+                    tinyasr_language=code,
+                    tinyasr_candidates=candidates if code == "auto" else asr.tinyasr_candidates,
+                )
+
         new_config = replace(
             current,
-            asr=replace(
-                current.asr,
-                threads=self._hardware_threads,
-                tinyasr_language=code,
-                tinyasr_candidates=candidates if code == "auto" else current.asr.tinyasr_candidates,
-            ),
+            asr=asr,
             streaming=replace(
                 current.streaming,
                 tinyasr_live=self._tiny_live.get_active(),
@@ -2435,30 +2442,39 @@ class SettingsApp:
             hotkey=HotkeyConfig(tuple(self._hotkey_keys)),
             dictionary=tuple(self._dictionary_entries_list),
         )
-        autostart_enabled = self._autostart.get_active()
+        config_changed = new_config != current
+        autostart = self._autostart.get_active()
+        startup_changed = autostart != self._saved_autostart
+        self._save_error = ""
+        if startup_changed:
+            try:
+                set_autostart(autostart)
+                self._saved_autostart = autostart
+            except OSError:
+                self._save_error = "Could not save the sign-in setting."
         try:
-            save_user_settings(new_config)
-            set_autostart(autostart_enabled)
+            if config_changed:
+                save_user_settings(new_config)
         except OSError as exc:
-            self._show_transient_status(f"Could not save ({type(exc).__name__}).", dot_state="error", timeout_ms=5000)
-            return False
-        old_asr = self._config.asr
-        self._config = new_config
-        self._pack_needs_load = False
-        self._saved_autostart = autostart_enabled
-        if self._ptt_status_lbl:
-            self._ptt_status_lbl.set_visible(False)
+            self._save_error = f"Could not save settings ({type(exc).__name__})."
+        else:
+            self._config = new_config
+            load_pack = self._pack_needs_load and not self._language_notice
+            self._pack_needs_load = False
+            if self._on_save_config is not None and (config_changed or load_pack):
+                if current.asr != asr or load_pack:
+                    self.set_loading_progress(10, "Applying settings", "")
+                self._on_save_config(new_config)
 
-        if self._on_save_config is None:
-            self._refresh_footer_status()
-            self._show_transient_status("Saved. Restart dictation to apply.", dot_state="ready")
-            return True
-        if old_asr != new_config.asr or self._engine_state != "ready":
-            self.set_loading_progress(10, "Applying settings", "")
+        if self._save_error:
+            self._show_transient_status(self._save_error, "error")
+            return False
+        if self._language_notice:
+            self._show_transient_status(self._language_notice, "dirty")
+        elif not self.setup.active and (config_changed or startup_changed):
+            self._show_transient_status("Saved", timeout_ms=1100)
         else:
             self._refresh_footer_status()
-            self._show_transient_status("Saved", dot_state="ready", timeout_ms=2200)
-        self._on_save_config(new_config)
         return True
 
     def _idle(self, callback, *args) -> None:

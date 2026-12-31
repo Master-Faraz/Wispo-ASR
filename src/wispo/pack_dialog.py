@@ -48,7 +48,7 @@ def show_packs(settings):
             settings._tiny_code(), selected
         )
 
-    def refresh(message="Save a different language selection to remove a pack in use."):
+    def refresh(message="Switch languages before removing a pack in use."):
         while child := actions.get_first_child():
             actions.remove(child)
         done = gtk.Button(label="Done", css_classes=["btn-pill"])

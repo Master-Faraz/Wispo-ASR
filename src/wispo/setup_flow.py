@@ -90,8 +90,7 @@ class SetupFlow:
 
     def start(self, *_):
         s = self.settings
-        if not self.active and s._is_dirty():
-            s._show_transient_status("Save your changes before starting setup.", "dirty")
+        if not self.active and not s._flush_autosave():
             return
         self.active = True
         s.recovery.clear()
@@ -127,7 +126,7 @@ class SetupFlow:
         self.hint.set_visible(index == 2)
         self.back.set_visible(index > 0)
         self.skip.set_visible(index < 2)
-        self.next.set_label(("Continue", "Save & continue", "Finish")[index])
+        self.next.set_label(("Continue", "Continue", "Finish")[index])
         self.notice.set_text("")
         if index == 2:
             self._mapped()
@@ -186,17 +185,19 @@ class SetupFlow:
         if self.step == 0:
             if s._download_cancel_events:
                 self.notice.set_text("Wait for the download to finish.")
-            elif s._validated_language() is not None:
+            elif s._validated_language() is not None and s._flush_autosave():
                 self.show(1)
         elif self.step == 1:
             s._stop_mic_test()
-            if s._save():
+            if s._flush_autosave():
                 self.show(2)
         else:
             self.finish()
 
     def finish(self, *_):
         s = self.settings
+        if not s._flush_autosave():
+            return
         if not s._config.setup_complete:
             updated = replace(s._config, setup_complete=True)
             try:

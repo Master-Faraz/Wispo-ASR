@@ -202,6 +202,7 @@ def _listen(
     from wispo.cli import _inject_final
     from wispo.hotkey.linux import HoldChord, OverviewKey
     from wispo.injection.portal import PortalKeyboard
+    from wispo.models import language_installed
     from wispo.processing.dictionary import DictionaryProcessor
 
     setup = settings.setup if settings is not None else None
@@ -351,6 +352,7 @@ def _listen(
                                 logging.info("audio input device updated to %s", new_config.audio.device)
                             except Exception:
                                 logging.exception("failed to update audio input device")
+                                new_config = replace(new_config, audio=config.audio)
 
                         # 4. Hotkey update
                         new_chord = tuple(k.lower() for k in new_config.hotkey.keys)
@@ -386,7 +388,11 @@ def _listen(
                                 new_config = replace(new_config, hotkey=config.hotkey)
 
                         # 5. Model update (also handles initial load after downloading a missing default model)
-                        if not app.engine.loaded or new_config.asr != config.asr:
+                        if not app.engine.loaded and not language_installed(new_config.asr.tinyasr_language):
+                            # Other preferences can be saved before the first pack is installed.
+                            if settings is not None:
+                                settings.set_loading_progress(0, "Download a language pack in General", "")
+                        elif not app.engine.loaded or new_config.asr != config.asr:
                             if status is not None:
                                 status.set_state("processing")
                             try:
@@ -412,6 +418,10 @@ def _listen(
                             finally:
                                 if status is not None:
                                     status.set_state("idle")
+                        elif settings is not None and settings._engine_state != "ready":
+                            # Rapid edits may have returned to the active ASR
+                            # settings before the listener drained the queue.
+                            settings.set_model_loaded(app.engine.system_info())
 
                         if settings is not None and pending_cfg != new_config:
                             settings._idle(settings.restore_settings, pending_cfg, new_config)

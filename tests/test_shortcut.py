@@ -49,3 +49,8 @@ def test_copilot_key_normalized_and_formatted():
     assert codes_for("copilot") == {193}
     assert chord_satisfied({42, 125, 193}, (codes_for("copilot"),))
 
+
+
+def test_right_ctrl_preset_matches_only_the_right_key():
+    assert codes_for("rightctrl") == {97}
+    assert format_chord(("rightctrl",)) == "Right Ctrl"

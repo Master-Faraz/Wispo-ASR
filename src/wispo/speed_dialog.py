@@ -87,7 +87,7 @@ class SpeedDialog:
         box.append(self.progress)
         box.append(Gtk.Label(
             label="Lower is better. Finalization measures recognition only. Click Ready for actual insertion times.\n"
-                  "CPU time adds up work across all threads. Save in Settings to apply your choice.",
+                  "CPU time adds up work across all threads. Your choice saves automatically.",
             xalign=0, css_classes=["speed-note"],
         ))
         actions = Gtk.Box(spacing=10)

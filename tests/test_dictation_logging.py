@@ -218,3 +218,27 @@ def test_practice_is_isolated_and_retry_does_not_record_or_reprocess(action):
         keyboard.return_value.open.assert_not_called()
         keyboard.return_value.insert.assert_not_called()
         setup.result.set_text.assert_called_once_with("replacement" if action == "practice" else "")
+
+
+def test_settings_saved_before_first_pack_do_not_trigger_failed_reload():
+    import queue
+
+    pending = Config(streaming=StreamingConfig(smart_formatting=True))
+    updates = queue.Queue()
+    updates.put(pending)
+    stop = Mock()
+    stop.is_set.side_effect = [False, True]
+    with (
+        patch.dict(sys.modules, {"gi.repository": Mock()}),
+        patch("wispo.service.load_config", return_value=Config()),
+        patch("wispo.application.TranscriptionApp") as factory,
+        patch("wispo.hotkey.linux.HoldChord"),
+        patch("wispo.injection.portal.PortalKeyboard"),
+        patch("wispo.models.language_installed", return_value=False),
+    ):
+        app = factory.return_value
+        app.engine.loaded = False
+        app.load_model.side_effect = FileNotFoundError()
+        _listen(stop, status=None, reload_queue=updates)
+    assert app.config == pending
+    app.reload_model.assert_not_called()
