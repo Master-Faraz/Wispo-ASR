@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.scripts]
-wispo-asr = "wispo.cli:main"
+wispo-asr = "wispo.__main__:main"
 
 [tool.uv.build-backend]
 module-name = "wispo"

@@ -1,9 +1,25 @@
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from wispo.desktop import autostart_path, desktop_entry_text, read_autostart, set_autostart
 from wispo.status import ICON_NAMES
+
+
+@pytest.mark.skipif(not Path("/proc/self/comm").exists(), reason="Requires Linux procfs")
+def test_launcher_sets_linux_process_name():
+    # Observe the name in a child so the test runner keeps its own name.
+    probe = (
+        "from pathlib import Path\n"
+        "from wispo.__main__ import main\n"
+        "main()\n"
+        "print(Path('/proc/self/comm').read_text().strip())"
+    )
+    output = subprocess.check_output([sys.executable, "-c", probe, "--version"], text=True)
+    assert output.splitlines()[-1] == "Wispo ASR"
 
 
 def test_desktop_entry_starts_the_background_service():
