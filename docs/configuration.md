@@ -2,29 +2,30 @@
 
 [Home](../README.md) · [Language packs](languages.md) · [Command line](cli.md)
 
-Wispo ASR saves settings automatically. Changes made during dictation apply between recordings. If a change fails, check the message at the bottom of Settings before trying again.
+Wispo saves changes automatically. The listener applies changes between dictations. If a change fails to save, check the message at the bottom of Settings.
 
 ## General
 
 | Control | Fresh profile | Effect |
 | --- | --- | --- |
 | Theme | Light | The sun, moon and monitor icons select light, dark and system appearance. |
-| Shortcut | Ctrl + Super | Hold all keys to record. Release to finish. Use **Record shortcut**, a preset or **Reset**. |
+| Shortcut | Ctrl + Super | Hold the keys together to record. Use **Record shortcut** or a preset to change them. **Reset** restores Ctrl + Super. |
 | Transcribe while holding shortcut | On | TinyASR works while you speak. With this off, it processes the complete recording on release. |
 | Show draft text in floating HUD | On | Shows the latest draft when live transcription is active. Hiding it leaves live recognition running. |
 | Smart text formatting | Off | Converts supported spoken commands in the final text. |
-| Automatic paragraphs | On | Downloads TinyPar with the language files and lets the engine add breaks in long dictations. |
+| Automatic paragraphs | On | Uses TinyPar to predict breaks in long dictations. Click **Enable** to download it if missing. |
 | Spoken language | English | Choose a fixed language or [set up automatic detection](languages.md#automatic-detection). |
-| Launch Wispo ASR on startup | Off | Launches Wispo when you log in to your desktop. Enable **Start in background** to keep Settings hidden. |
+| Launch Wispo ASR on startup | Off | Starts Wispo at desktop login. |
+| Start in background | Off | Hides Settings on login when automatic launch is enabled. Choose **Run in background** to hide it for the current session. |
 | Inference CPU threads | 4 | Controls TinyASR's worker count. The slider is limited by the logical CPU count. |
 
 If your shortcut conflicts with another application, try the **Right Ctrl** preset. The **Copilot Key** preset requires a keyboard that sends the corresponding event. Choosing Super by itself can temporarily change GNOME's overview key while Wispo runs.
 
 ### Paragraphs and spoken commands
 
-**Automatic paragraphs** uses TinyPar to find likely breaks in long text. To try it, hold the shortcut through two related paragraphs of more than 300 characters in total. Pause between ideas and release only at the end. A break is a prediction, so a pause alone does not guarantee one.
+For **Automatic paragraphs**, keep the shortcut held as you speak through several sentences. TinyPar predicts breaks in long text. A pause alone doesn't guarantee a break.
 
-**Smart text formatting** gives you explicit commands in English, Hindi and Spanish. Turn it on to try these examples. The result depends on the words the recognizer returns.
+For explicit punctuation, enable **Smart text formatting**. Try these phrases in **Dictionary → Preview** with the matching language selected. During dictation, formatting uses the words the recognizer returns.
 
 | Recognized phrase | Formatted text |
 | --- | --- |
@@ -35,11 +36,28 @@ If your shortcut conflicts with another application, try the **Right Ctrl** pres
 | नमस्ते अल्पविराम दुनिया पूर्ण विराम | नमस्ते, दुनिया। |
 | hola coma mundo | Hola, mundo |
 
-Say **new paragraph**, **नया पैराग्राफ** or **nuevo párrafo** for a paragraph break with formatting enabled. Saying “new line” leaves those words in the text. Automatic paragraphs work independently of spoken commands.
+Say **new paragraph**, **नया पैराग्राफ** or **nuevo párrafo** between sentences for a paragraph break. This works independently of automatic paragraphs.
+
+<details>
+<summary>All spoken punctuation and paragraph commands</summary>
+
+| Result | English | Hindi | Spanish |
+| --- | --- | --- | --- |
+| Paragraph break | new paragraph | नया पैराग्राफ, नया अनुच्छेद | nuevo párrafo, punto y aparte |
+| Question mark | question mark | प्रश्न चिह्न, प्रश्न चिन्ह | signo de interrogación |
+| Exclamation mark | exclamation point, exclamation mark | विस्मयादिबोधक चिह्न | signo de exclamación |
+| Comma | comma | अल्पविराम | coma |
+| Sentence ending | full stop, period | पूर्ण विराम | punto final |
+| Opening parenthesis | open bracket, open parenthesis, open parentheses | कोष्ठक खोलें | abrir paréntesis |
+| Closing parenthesis | close bracket, close parenthesis, close parentheses | कोष्ठक बंद करें | cerrar paréntesis |
+| Colon | colon | — | — |
+| Semicolon | semicolon | — | — |
+
+</details>
 
 ### Performance
 
-Expand **General → Performance** and choose **Test Speed**. The included sample is six seconds of English. For another language, choose **1 to 15 seconds** of local speech in a **16 kHz, 16-bit PCM WAV** file with one or two channels. Close CPU-heavy tasks and compare the same sample across runs.
+Expand **General → Performance** and choose **Test Speed**. The included English sample lasts about six seconds. For another language, choose **1 to 15 seconds** of local speech in a **16 kHz, 16-bit PCM WAV** file with one or two channels. Close CPU-heavy tasks and compare the same sample across runs.
 
 | Result | What it measures | When to use it |
 | --- | --- | --- |
@@ -49,19 +67,21 @@ Expand **General → Performance** and choose **Test Speed**. The included sampl
 
 The table reports medians over five rounds. Smaller values are better. For live dictation, start with the shortest finalization time. When two settings are close, choose the one with lower CPU time. Select a row and click **Use … threads** to apply it.
 
-Click **Ready** in the footer after dictating into an editor. It shows resident memory and, when available, the time from shortcut release to recognition, insertion start and insertion finish. Slow insertion with fast recognition can depend on the destination or keyboard portal.
+Click **Ready** in the footer to see how much RAM the desktop app is using. Wispo reports resident memory in MiB, including shared libraries. The **300–350 MB** desktop estimate varies by system and language pack. Switching models can temporarily raise memory use. With live transcription off, Wispo also keeps the current recording in memory until release.
+
+After a successful dictation, **Ready** shows when recognition finished, when insertion started and when it finished, all measured from shortcut release. These timings and memory readings stay local.
 
 ## Audio
 
-Choose a microphone under **Input Device**. Click **Rescan** after connecting a new device. Use **Test Mic** to check your level, then stop the test before dictating.
+Choose a microphone under **Input Device**. **Auto-Detect Microphone** prefers a digital microphone when available. **PipeWire Session Default** follows the default audio route. Choose a named device to target one input. Click **Rescan** after connecting a new device, then **Test Mic** to check the level.
 
-**Filter quiet pauses during dictation** is off by default. Enable it to use the detector during a shortcut hold. Try **Quiet**, **Balanced** or **Noisy**, then adjust detection if needed. If the beginnings of words disappear, reduce the threshold or turn filtering off. The shortcut still determines when the dictation ends.
+**Filter quiet pauses during dictation** is off by default. Enable it to use the detector during a shortcut hold. Try **Quiet**, **Balanced** or **Noisy**. Expand **Fine-tune detection** to adjust the speech threshold, trailing silence and high-pass filter. If the beginnings of words disappear, reduce the threshold or turn filtering off. The shortcut still determines when the dictation ends.
 
 ## Dictionary
 
 Under **Add Rule**, enter the phrase as Wispo usually hears it and the replacement exactly as you want it typed. Click **Add** and try **Preview**. Each rule can be disabled or deleted.
 
-Rules match whole words without regard to case. A longer phrase wins when two matches start at the same word. For example, `git hub` → `GitHub` and `git` → `Git` turn “git hub and git” into “GitHub and Git”. Use words separated by spaces for the phrase. Punctuation between words prevents a multiword match. The replacement may contain punctuation.
+Rules match whole words without regard to case. A longer phrase wins when two matches start at the same word. For example, `git hub` → `GitHub` and `git` → `Git` turn “git hub and git” into “GitHub and Git”. Use words separated by spaces for the phrase. Punctuation or a line break between words prevents a multiword match. The replacement may contain punctuation.
 
 Formatting runs before dictionary replacement. Drafts can therefore differ from the inserted text. With **Auto-detect**, the typed preview has no speech sample to identify a language. Select a fixed language to preview spoken commands.
 
@@ -94,11 +114,13 @@ The packaged and source versions share these paths. An absolute XDG environment 
 
 Keep the restore token private. The settings file may contain names or other personal dictionary entries. Back it up before a profile reset. A fresh installation with an existing profile can skip onboarding. Use **About → Run setup again** to reopen it.
 
-The desktop app stores no recording or transcript history. Failed insertions can be recovered briefly in memory. Clipboard history, receiving apps and terminal scrollback have their own retention behavior.
+Wispo contacts Hugging Face to download missing language packs and supporting models. Once those files are installed, recognition, language detection, formatting and dictionary replacement all work offline. Wispo sends no telemetry and never uploads your audio, transcripts or dictionary.
+
+The desktop app keeps no recording or transcript history. The local service log records events such as the start and end of a dictation. If insertion fails, the latest failed phrase stays in memory for [up to 60 seconds](linux.md#recover-a-dictation). Clipboard managers, receiving apps and terminal scrollback may retain text independently.
 
 ## YAML reference
 
-For manual changes, quit Wispo first, edit the user file and relaunch. The repository's [example](../wispo.example.yaml) is a starting point. Wispo reads the file in the user configuration folder by default. The CLI also accepts a custom file for [transcription and benchmarking](cli.md).
+Quit Wispo before editing `~/.config/wispo-asr/wispo.yaml`, then relaunch it. To experiment without editing your profile, use the [example file](../wispo.example.yaml) with the [CLI’s `--config` option](cli.md#try-a-configuration-file). Startup preferences live in the desktop autostart entry, outside YAML.
 
 The following example shows the defaults after finishing setup.
 
@@ -137,9 +159,9 @@ dictionary: []
 | `audio.sample_rate`, `audio.channels`, `audio.frame_ms` | TinyASR requires 16,000 Hz mono. Frame length is in milliseconds. |
 | `audio.device` | `auto` prefers a detected microphone via `wpctl`. `default` uses ALSA's default. `pipewire` uses its ALSA plugin. A specific PipeWire node name targets that input. |
 | `asr.threads` | Positive integer. Benchmark before increasing it. |
-| `asr.tinyasr_language`, `asr.tinyasr_candidates` | A [catalog code](languages.md#speech-pack-catalog) or `auto`. In automatic mode an empty list allows all installed detection candidates. Use a list such as `[en, es]` to narrow them. |
+| `asr.tinyasr_language`, `asr.tinyasr_candidates` | Set the language to a [catalog code](languages.md#speech-pack-catalog) or `auto`. In automatic mode, an empty list allows all installed candidates. Use a list such as `[en, es]` to narrow the [detection candidates](languages.md#automatic-detection). |
 | `asr.automatic_paragraphs` | Enables paragraph prediction when the TinyPar file is installed. |
-| `streaming` | The three switches correspond to live transcription, HUD drafts and smart formatting. |
+| `streaming` | `tinyasr_live` processes speech during the hold. `preview` shows the live draft. `smart_formatting` enables spoken commands. |
 | `vad.filter_pauses` | Applies the energy detector to held dictation. Separate from TinyASR's shared voice detector. |
 | `vad.rms_threshold`, `vad.noise_multiplier` | Speech must exceed both the absolute level and the learned background level times the multiplier. |
 | `vad.hangover_ms`, `vad.preroll_ms` | How long detection stays active after speech and how much earlier audio to retain before speech starts. |

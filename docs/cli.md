@@ -2,18 +2,17 @@
 
 [Home](../README.md) · [Language codes](languages.md) · [Configuration](configuration.md)
 
-The commands below use an installed copy of Wispo ASR. From a [source checkout](../CONTRIBUTING.md), prefix each command with `uv run`. Run desktop commands as the user signed into the graphical session.
+These examples use the installed `wispo-asr` command. In a [source checkout](../CONTRIBUTING.md#set-up-a-checkout), use `uv run wispo-asr` from the repository root. Run Wispo as your desktop user.
 
 ## Desktop controls
 
 | Command | Result |
 | --- | --- |
-| `wispo-asr` | Start Wispo and show Settings, or bring the existing window forward. |
-| `wispo-asr settings` | Open the same Settings window. |
-| `wispo-asr service --background` | Start with Settings hidden. The process still occupies the terminal. An existing instance stays as it is. |
-| `wispo-asr service --quit` | Ask the running desktop instance to exit. Returns a nonzero status if none is running. |
-| `wispo-asr --version` | Print the application version and release name. |
-| `wispo-asr --help` | List commands. Use `wispo-asr benchmark --help` for benchmark options. |
+| `wispo-asr` or `wispo-asr settings` | Start the desktop app or show the running instance’s Settings window. |
+| `wispo-asr service --background` | Start with Settings hidden. The process occupies the terminal. An existing instance stays as it is. |
+| `wispo-asr service --quit` | Ask the running instance to quit. Returns a nonzero status if none is running. |
+| `wispo-asr --version` | Print the version and release name. |
+| `wispo-asr --help` | List commands. Use `transcribe --help`, `benchmark --help` or `download --help` after `wispo-asr` for details. |
 
 ## Download packs
 
@@ -23,48 +22,59 @@ wispo-asr download en
 wispo-asr download es hi-Deva auto
 ```
 
-`--list` prints the built-in catalog without downloading anything. With no codes, `download` selects English. A download fetches missing files, including the shared voice detector and, if automatic paragraphs are enabled, TinyPar. The special code `auto` adds TinyLID. Install at least one spoken language too. Download commands print local paths and leave the active language unchanged.
+The first command lists the built-in [language codes](languages.md#speech-pack-catalog) without downloading files. The second downloads English, the default when no code is given. The third downloads Spanish, Hindi in Devanagari and the TinyLID detector.
+
+Wispo fetches missing files, including the shared voice detector and, when enabled, TinyPar. It prints the local path for each requested code and leaves your selected language unchanged. To use `auto`, install at least one speech pack as well.
 
 ## Dictate from the terminal
 
-Quit the desktop instance before testing the microphone or shortcut in a separate process. Choose one example at a time. Release the shortcut before pressing **Ctrl + C** to exit. Interrupting an active recording can still finalize and send the phrase in injection mode.
+Quit the desktop app first so two listeners don't respond to the same shortcut. Both modes need a microphone, [keyboard device access](linux.md#shortcut-unavailable) and an installed language pack.
+
+### Print text in the terminal
 
 ```bash
-wispo-asr transcribe
 wispo-asr transcribe --key rightctrl --tinyasr-language en
+```
+
+Hold **Right Ctrl** to speak and release to print the final text. Live transcription also prints partial results. Print mode skips dictionary replacement. Omitting `--key` selects `leftctrl`. Other choices are `rightctrl`, `leftalt`, `rightalt`, `leftmeta`, `rightmeta` and `space`.
+
+### Type into another app
+
+```bash
 wispo-asr transcribe --inject
 ```
 
-- **Print mode** uses **Left Ctrl** by default. Accepted `--key` values are `leftctrl`, `rightctrl`, `leftalt`, `rightalt`, `leftmeta`, `rightmeta` and `space`. Live mode prints partial results. Release prints the final phrase before dictionary replacement.
-- **Injection mode** uses the configured desktop shortcut, initially **Ctrl + Super**. Approve keyboard access and focus an editor before dictating. The command applies dictionary rules and sends the result to the editor. It has no desktop recovery dialog.
-- **Both modes** use the saved configuration unless overridden. The microphone, shortcut and insertion paths still require the relevant [desktop access](linux.md#launch-and-grant-access).
+Allow keyboard control and focus an editor. This mode uses your configured shortcut (initially **Ctrl + Super**) and ignores `--key`. It applies dictionary rules and sends the final phrase to the editor. The desktop recovery dialog is unavailable.
+
+Release the shortcut before pressing **Ctrl + C** to exit. Interrupting a recording can still finalize the phrase and send it in injection mode.
 
 ## Benchmark a recording
 
-Use a 16 kHz, 16-bit PCM WAV file, mono or stereo. The following examples use the bundled English sample in an installed copy. Download English first.
+Use the included English sample to test recognition without opening the microphone. The first benchmark processes the whole file. The second feeds chunks as quickly as the engine accepts them and measures the time to finish the stream.
 
 ```bash
+wispo-asr download en
 sample=/opt/wispo-asr/src/wispo/assets/library.wav
 wispo-asr benchmark --tinyasr-language en --wav "$sample"
 wispo-asr benchmark --tinyasr-language en --wav "$sample" --stream
 ```
 
-In a checkout, use `sample=src/wispo/assets/library.wav`. For another language, supply an appropriate local WAV and its [language code](languages.md#speech-pack-catalog).
+For a checkout, set `sample=src/wispo/assets/library.wav`. For your own recording, supply a **16 kHz, 16-bit PCM WAV** file in mono or stereo and the matching language code. The benchmark prints the transcript to the terminal. It bypasses the desktop’s formatting, dictionary and text insertion.
 
-| Output | Interpretation |
+| Output | Meaning |
 | --- | --- |
-| Model load | Time to initialize the recognition engine. |
-| Idle RAM, model RAM, peak RAM | Process memory before loading, estimated increase after loading and peak usage. Shared libraries and allocator behavior affect these readings. |
+| Model load | Time to initialize the engine. |
+| Idle RAM, Model RAM, Peak RAM | Memory before loading, estimated increase after loading and peak process memory. |
 | CPU utilization | Process CPU usage during inference. Multiple threads can produce a value above 100%. |
-| Infer | Elapsed recognition time, excluding initial model load. |
-| RTF | Inference seconds divided by audio seconds. For example, 0.25 means a four-second clip took about one second to process. |
-| Stream finish | With `--stream`, time spent finalizing after the last chunk. This is included in the inference time. |
+| Infer | Recognition time excluding model load. |
+| RTF | Recognition time divided by audio duration. At 0.25, a four-second clip takes one second to process. |
+| Stream finish | Time after the last chunk, included in **Infer**. Only shown with `--stream`. |
 
-The CLI feeds WAV chunks as fast as the engine accepts them and prints the transcript. It never inserts benchmark text. For paced playback, repeated measurements and a choice of thread counts, use [Test Speed](configuration.md#performance). To measure actual desktop insertion, click **Ready** after a dictation.
+To compare CPU thread counts using paced audio, see [Test Speed](configuration.md#performance). For timings that include desktop insertion, click **Ready** after dictating into an editor.
 
-## Try settings without changing the desktop profile
+## Try a configuration file
 
-Both `transcribe` and `benchmark` accept `--config PATH` and `--tinyasr-language CODE`. A file supplies the configuration for that process, with defaults for omitted fields. The language flag overrides the file. Neither option downloads missing packs.
+Both `transcribe` and `benchmark` accept `--config PATH` and `--tinyasr-language CODE`. An explicit file replaces your saved configuration for that command. Omitted fields use built-in defaults. The language flag overrides the file. Download any missing packs first.
 
 ```bash
 wispo-asr benchmark --config /opt/wispo-asr/wispo.example.yaml \

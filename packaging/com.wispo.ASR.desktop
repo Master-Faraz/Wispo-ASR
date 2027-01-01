@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Wispo ASR
 GenericName=Speech Transcription
-Comment=Hold hotkey to transcribe speech offline into any focused window
+Comment=Hold a shortcut to dictate and release it to type
 Exec=/usr/bin/wispo-asr
 Icon=com.wispo.ASR
 Terminal=false

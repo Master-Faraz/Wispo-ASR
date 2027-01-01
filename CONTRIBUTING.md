@@ -2,11 +2,11 @@
 
 [Home](README.md) · [Architecture](docs/architecture.md) · [Configuration](docs/configuration.md) · [Command line](docs/cli.md)
 
-These instructions are for working on the Linux implementation. To use Wispo ASR without building it, follow the [installation guide](docs/linux.md).
+For a packaged installation, see [Install on Linux](README.md#install-on-linux). The steps below are for building and testing the Linux app on Ubuntu 26.04 with GNOME on Wayland.
 
 ## Set up a checkout
 
-The reference desktop is Ubuntu 26.04 with GNOME on Wayland. The project declares Python 3.12 or later and pins 3.14 for development. Use the system interpreter matching the installed GTK bindings. Install [uv](https://docs.astral.sh/uv/) and the host dependencies.
+Install [uv](https://docs.astral.sh/uv/) first. Wispo requires Python 3.12 or later. This checkout pins Python 3.14 for development. Use the system interpreter so the GTK bindings match Python.
 
 ```bash
 sudo apt update
@@ -18,40 +18,30 @@ uv sync --locked --python /usr/bin/python3
 uv run wispo-asr --version
 ```
 
-A checkout can run the CLI help and most unit tests without model downloads. For dictation, use the [keyboard and portal checks](docs/linux.md#launch-and-grant-access) and prepare the native runtime.
+You can list languages and run most tests before building TinyASR. To work on dictation, complete the next step and check [keyboard and desktop access](docs/linux.md#launch-and-grant-access).
 
 ## Build the speech engine
 
-Release packages already contain the runtime. For a clean source checkout, the build script needs Git, a system linker and a Rust compiler with 2024 edition support. The reference build uses rustc 1.93. These steps are only needed when building the native library.
+The build script requires Git, a linker and a Rust compiler with 2024 edition support.
 
 ```bash
 sudo apt install build-essential rustc
 bash scripts/build_tinyasr.sh
 ```
 
-The script fetches a pinned upstream revision, compiles its C API and places `libtinyasr.so` and `TinyASR-LICENSE` in `native/build/`. It does not download speech models. Reuse those files for application-only changes. Rebuild when changing the native revision or compiler flags.
+The script fetches a pinned TinyASR revision and compiles its C API. It writes `libtinyasr.so` and `TinyASR-LICENSE` to `native/build/`. Rebuild after changing the native revision or compiler flags. Language packs download separately.
 
-## Run and test
+## Run the desktop app
 
 ```bash
 uv run wispo-asr
 ```
 
-Follow the [first-run guide](README.md#try-your-first-dictation) to choose a language. A source launch registers a per-user launcher and icons. It shares the desktop service, settings, models and logs with an installed package. Quit an existing instance first if you want to exercise the checkout's code.
+Follow the [first-run guide](README.md#try-your-first-dictation). A checkout shares the desktop service, settings, models and logs with an installed package. Quit the installed instance first to run your checkout’s code. A source launch also creates a per-user launcher and icons that can take precedence over the system launcher.
 
-For the complete test suite, download English and the automatic language detector. This leaves your chosen language unchanged. Run the following from the repository root.
+### Use a temporary profile
 
-```bash
-uv run wispo-asr download en auto
-uv run pytest -q -rs
-uv run pytest -q tests/test_tinyasr.py tests/test_setup_flow.py
-uv run wispo-asr benchmark --tinyasr-language en --wav src/wispo/assets/library.wav
-uv run wispo-asr benchmark --tinyasr-language en --wav src/wispo/assets/library.wav --stream
-```
-
-The HUD test uses GTK. In a shell without a display, use `uv run pytest -q -rs -k 'not hud'` or run the suite under a virtual display. Native tests can skip when the library, English pack, voice detector or TinyLID is missing. Review the skipped-test summary.
-
-For a fresh profile, run the following in a separate shell. The temporary XDG directories isolate Wispo's preferences, model downloads, launcher and state. They still use the same desktop bus, input devices and clipboard. Quit the regular instance first.
+To test first launch, run the following in a separate shell after quitting Wispo. These directories isolate preferences, downloads, launchers, logs and cache. The desktop bus, input devices and clipboard are still shared.
 
 ```bash
 profile=$(mktemp -d)
@@ -63,38 +53,57 @@ export XDG_CACHE_HOME="$profile/cache"
 uv run wispo-asr
 ```
 
-Exit that shell to return to your usual profile. Remove the printed temporary directory once you have finished reviewing its contents.
+Quit Wispo and exit that shell to return to your usual profile. The temporary directory remains at the printed path until you remove it.
+
+## Run tests
+
+Run these commands from the repository root. The download prepares English, the shared voice detector and TinyLID for the native tests. Your selected language stays unchanged.
+
+```bash
+uv run wispo-asr download en auto
+uv run pytest -q -rs
+```
+
+Review the skipped-test summary. Native tests can skip when the library or models are missing. The HUD test requires a GTK display. In a headless shell, use a virtual display or run `uv run pytest -q -rs -k 'not hud'` to exclude that test.
+
+To compare whole-file and streaming recognition, use the same bundled sample for both [benchmarks](docs/cli.md#benchmark-a-recording).
+
+```bash
+sample=src/wispo/assets/library.wav
+uv run wispo-asr benchmark --tinyasr-language en --wav "$sample"
+uv run wispo-asr benchmark --tinyasr-language en --wav "$sample" --stream
+```
 
 ## Build release packages
 
-In an existing checkout with a current native runtime, the normal release commands are short. The packaging script needs `uv`, `dpkg-deb`, system Python with Pillow, tar and SHA-256 utilities. On Ubuntu, `sudo apt install dpkg-dev python3-pil` supplies the Debian build tools and Pillow. The build downloads pinned Python wheels, so run it with network access.
+Build on x86-64 Linux with the native build tools above. The packaging script uses system Python with Pillow, `dpkg-deb`, `tar` and `uv`. It downloads pinned Python wheels for the build host’s Python minor version. The v1.0.0 archive uses Python 3.14.
 
 ```bash
+sudo apt install dpkg-dev python3-pil
 bash scripts/package.sh
-(cd dist && sha256sum --check SHA256SUMS)
 ```
 
-The script builds the native runtime if either required native file is missing or `scripts/build_tinyasr.sh` is newer than the library. Keep the timestamps intact so changes to the runtime build are picked up.
+The script rebuilds TinyASR if either native file is missing or the native build script is newer than the library. It replaces matching files in `dist/`. For version 1.0.0 it produces the following files.
 
-| Output for 1.0.0 | Contents |
+| Output | Contents |
 | --- | --- |
-| `dist/wispo-asr_1.0.0_amd64.deb` | APT-installable package using system Python dependencies |
-| `dist/wispo-asr-1.0.0-linux-x86_64.tar.gz` | Runtime, pinned wheels for the build host's Python minor version, installer and uninstaller |
-| `dist/SHA256SUMS` | Digests of both artifacts, relative to `dist/` |
+| `wispo-asr_1.0.0_amd64.deb` | APT package using system Python dependencies |
+| `wispo-asr-1.0.0-linux-x86_64.tar.gz` | Application, Python wheels, installer and uninstaller |
+| `SHA256SUMS` | Digests of both packages |
 
-Rebuilding replaces matching files and the checksum manifest. Archive any earlier manifest you want to keep. Both packages include the README, guides, sample configuration, sample audio and native runtime license. Language packs are downloaded separately by the user.
+Both formats include the CPU runtime and license, documentation, screenshots, sample configuration and sample WAV. Speech packs stay outside the packages.
 
 ### Release checks
 
-1. Keep `pyproject.toml`, `src/wispo/__init__.py` and `packaging/deb/control` aligned. Run `uv lock` after changing project metadata. Keep the pinned versions in `packaging/tarball/requirements-runtime.txt` aligned with `uv.lock`.
-2. Run the tests, build both packages and check that **both** files verify. Inspect the results with `dpkg-deb --info dist/wispo-asr_1.0.0_amd64.deb` and `tar -tzf dist/wispo-asr-1.0.0-linux-x86_64.tar.gz`, substituting the new version when appropriate.
-3. Test each package on a clean desktop separately. Check setup, first download, live and on-release dictation, a non-Latin phrase, a paragraph break, background launch, quit and removal.
-4. Compare the installed `wispo-asr --version` with the expected version. Confirm that the README links work from `/opt/wispo-asr/`. Distribute both artifacts with the matching manifest.
+1. Align the versions in `pyproject.toml`, `src/wispo/__init__.py` and `packaging/deb/control`. Run `uv lock` after changing project metadata. Check the runtime pins in `packaging/tarball/requirements-runtime.txt` against `uv.lock`.
+2. Run the tests and build both packages. Inspect the Debian metadata with `dpkg-deb --info` and the archive contents with `tar -tzf`, passing the appropriate file from `dist/`.
+3. Test each package separately on a clean desktop. Check `wispo-asr --version`, setup, downloads, both recognition modes, non-Latin text, paragraph breaks, background launch and removal.
+4. Check the README’s download URLs, filenames and Python requirements against the release. Confirm the relative links and screenshots work in the checkout and under `/opt/wispo-asr/`.
 
 ## Propose a change
 
-Check [existing issues](https://github.com/Master-Faraz/Wispo-ASR/issues) for related work. For a code change, fork the repository, create a branch from `main` and open a pull request against `main`. Include a regression test for bug fixes when possible. For documentation changes, check relative links from both the repository and the packaged README.
+Check [existing issues](https://github.com/Master-Faraz/Wispo-ASR/issues) for related work. Create a branch from `main` in your fork and open a pull request against `main`. Describe the problem, what changed and the checks you ran. Include a regression test for bug fixes when possible.
 
-Describe the problem, the behavior after the change and the checks you ran. For desktop issues, include your distribution, session type, desktop, language code and installation method. For performance changes, compare the same sample, CPU thread count and recording mode. Distinguish recognition time from insertion time.
+For desktop issues, include the distribution, session type, desktop, language code and installation method. For performance changes, compare the same sample, thread count and recording mode. Report recognition and insertion times separately.
 
-Keep model files, native binaries, local settings, logs and build artifacts out of commits. Use synthetic examples in bug reports. Remove private transcripts, personal dictionary entries and portal tokens before sharing diagnostics.
+Keep model files, native binaries, local settings, logs and build artifacts out of commits. Use synthetic examples in bug reports. Remove private transcripts, dictionary entries and portal tokens before sharing diagnostics.

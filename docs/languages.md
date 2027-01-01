@@ -2,34 +2,38 @@
 
 [Home](../README.md) · [Settings](configuration.md) · [Command line](cli.md)
 
-Wispo ASR v1 offers **94 language, regional and writing-system options across 37 speech packs**. Each row in the catalog below represents one download. For example, selecting English also installs Russian and Ukrainian. The **Spoken language** selection still determines what Wispo expects to hear.
+Wispo offers **94 language, regional and writing-system options in 37 speech packs**. A pack can cover several choices. For example, downloading English also makes Russian and Ukrainian available. Select the language you want to dictate in, even when it shares a pack.
 
 ## Choose a language
 
-Open **General → Language → Spoken language**. Search for the language or writing system you want. Click **Download** if files are missing. During first-run setup, **Continue** handles the download.
+During setup, choose a language and click **Continue**. To change it later, open **General → Language → Spoken language**, search by name and click **Download** if prompted.
 
-For a specific script, choose it directly. For example, `hi-Deva` selects Hindi in Devanagari. Codes are case-sensitive. To print the exact supported codes or prepare packs from a terminal, run the following commands.
+You can also prepare packs from a terminal. These commands list the supported codes and download English, Hindi in Devanagari and Spanish. Codes are case-sensitive.
 
 ```bash
 wispo-asr download --list
 wispo-asr download en hi-Deva es
 ```
 
-Downloading files leaves your selected language unchanged. The same files work for the desktop app, terminal transcription and benchmarks under your account.
+The download command leaves your selected language unchanged. The desktop app and [command-line tools](cli.md) share downloads under your account.
 
 ## Automatic detection
 
-1. Download the speech packs you intend to use. For English and Spanish, for example, run `wispo-asr download en es auto`.
-2. Choose **Auto-detect** as your spoken language. Download the TinyLID detector if needed.
-3. Check the languages you expect to speak. A shorter list gives the detector fewer similar options to distinguish.
+**Auto-detect** chooses one language for each hold of the shortcut. If you switch languages, release the shortcut and start a new dictation.
 
-TinyLID selects **one language per dictation**. A live draft can appear later while the detector gathers speech. Very short recordings can finish detection on release. For a predictable writing system or short commands, choose a fixed language. The automatic list groups most variants under a single representative code.
+1. Install the speech packs and the TinyLID detector. For English and Spanish, run `wispo-asr download en es auto`. Running `download auto` alone gives the detector no new speech packs.
+2. In **General → Language → Spoken language**, choose **Auto-detect**.
+3. Check **English** and **Spanish**. Clear any other choices you don't plan to use. Shared packs can add extra languages to this list.
+
+Live drafts may take longer to appear while TinyLID collects speech. For short phrases or a specific script, choose a fixed language. For example, the Hindi detection candidate is `hi`. Select `hi-Deva` directly for Devanagari. With every pack installed, Wispo lists 74 detection candidates because it groups most regional and script variants together.
 
 ## Storage and removal
 
-**General → Language → Manage packs** shows installed sizes. Switch away from a pack marked **In use** before removing it. If automatic detection uses the pack, deselect the relevant candidates too. Click **Remove → Remove pack** to confirm. Removing a shared file removes every option in its row until downloaded again.
+Wispo downloads compressed files from [Telegram’s TinyASR repository](https://huggingface.co/TelegramMessenger/TinyASR) and extracts them into `~/.local/share/wispo-asr/models/tinyasr/` by default. The first English setup downloads about **34.4 MiB** including voice detection and automatic paragraphs.
 
-The default folder is `~/.local/share/wispo-asr/models/tinyasr/`. Downloads come from [Telegram's TinyASR repository](https://huggingface.co/TelegramMessenger/TinyASR). Wispo verifies the compressed file against its bundled SHA-256 digest, unpacks it and reuses it locally.
+Open **General → Language → Manage packs** to see installed sizes. To delete a pack, choose **Remove → Remove pack**. All options in that row become unavailable until you download the pack again.
+
+If a pack is **In use**, select a language from another pack or clear all detection candidates that use it while keeping at least one other candidate selected. Turn off **Automatic paragraphs** before removing TinyPar. Wispo always protects the shared voice detector.
 
 | Shared file | Compressed download | Purpose |
 | --- | ---: | --- |

@@ -1,117 +1,109 @@
-# Wispo ASR v1 on Linux
+# Wispo ASR on Linux
 
 [Home](../README.md) · [Settings](configuration.md) · [Command line](cli.md)
 
-Use **one** installation method. Both install to `/opt/wispo-asr` and provide `/usr/bin/wispo-asr`. Remove the previous installation before switching methods. The two packages and a source checkout share the same user profile.
+## Choose a package
 
-## Before you install
+The v1.0.0 packages target x86-64 Linux. The commands below assume Ubuntu 26.04 with GNOME on Wayland. Both methods install to `/opt/wispo-asr` and provide `/usr/bin/wispo-asr`. Choose one and run its commands from your download folder.
 
-The release targets x86-64 Linux desktops. The reference environment is Ubuntu 26.04, GNOME and Wayland, with PipeWire, WirePlumber (`wpctl`), the ALSA PipeWire plugin and an XDG RemoteDesktop portal. Other desktops need equivalent keyboard and audio support. Temporary paste uses Wayland.
+### Debian package
 
-Download your chosen package and `SHA256SUMS` from the [same release](https://github.com/Master-Faraz/Wispo-ASR/releases). Choose the named Wispo package under **Assets**. GitHub's automatic **Source code (tar.gz)** archive lacks the compiled engine and bundled wheels. If packages are unavailable, use the [source instructions](../CONTRIBUTING.md#set-up-a-checkout).
-
-Open a terminal in the folder containing the downloads.
+Download [wispo-asr_1.0.0_amd64.deb](https://github.com/Master-Faraz/Wispo-ASR/releases/download/v1.0.0/wispo-asr_1.0.0_amd64.deb). This package uses your distribution’s Python 3.12 or later. APT resolves the dependencies.
 
 ```bash
-uname -m
-python3 --version
-command -v wpctl
-sha256sum --check --ignore-missing SHA256SUMS
-```
-
-Confirm that the architecture is `x86_64` and that the **exact file you intend to install** appears with `OK`. The option `--ignore-missing` lets you download just one package. If verification fails, stop and download the files again.
-
-Wispo uses `wpctl` to discover microphones. On Ubuntu with PipeWire, check that `wireplumber` and `pipewire-alsa` are installed if the command is missing or the microphone list is empty.
-
-## Debian package
-
-The `.deb` is the APT package. It uses the distribution's Python 3.12 or later and system Python dependencies.
-
-```bash
-sudo apt update
 sudo apt install ./wispo-asr_1.0.0_amd64.deb
 ```
 
-For a later release, quit Wispo, verify the new file and run the install command with its new filename. Installing a local file does not add an APT repository.
+### Tarball
 
-## Tarball
+Download [wispo-asr-1.0.0-linux-x86_64.tar.gz](https://github.com/Master-Faraz/Wispo-ASR/releases/download/v1.0.0/wispo-asr-1.0.0-linux-x86_64.tar.gz). GitHub’s **Source code (tar.gz)** download requires a [source build](../CONTRIBUTING.md#set-up-a-checkout).
 
-The archive contains Python wheels built for **Python 3.14** on x86-64. Its installer checks the system Python minor version and verifies the wheels, then creates a private environment using the system GTK bindings. Prepare the system packages while online. On the reference Ubuntu desktop, run the following commands.
+Check that `python3 --version` reports **3.14.x**. The installer creates a private environment from bundled Python wheels and uses your system’s GTK 4 bindings. Start in a folder without an existing `wispo-asr/` directory.
 
 ```bash
-sudo apt update
 sudo apt install python3.14-venv python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pil wl-clipboard
-unpack_dir=$(mktemp -d) &&
-  tar -xzf wispo-asr-1.0.0-linux-x86_64.tar.gz -C "$unpack_dir" &&
-  sudo "$unpack_dir/wispo-asr/install.sh"
+tar -xzf wispo-asr-1.0.0-linux-x86_64.tar.gz
+sudo ./wispo-asr/install.sh
 ```
 
-The installer can run offline after the prerequisites are present. You can remove the temporary folder shown by `echo "$unpack_dir"` after installation. Both installation methods still need a first download for each missing [language pack](languages.md). If the installer reports a Python version mismatch, use the Debian package on a compatible system or build a tarball for your Python version.
+Once the system dependencies are installed, the archive installer can run offline. Both packages need network access to download missing [language files](languages.md).
+
+### Audio requirements
+
+Wispo uses WirePlumber’s `wpctl` to find microphones and ALSA to capture audio from PipeWire. On Ubuntu, install the audio components if missing.
+
+```bash
+sudo apt install wireplumber pipewire-alsa
+```
 
 ## Launch and grant access
 
-Open **Wispo ASR** from the application menu or run `wispo-asr` as your desktop user. Follow the [first-run guide](../README.md#try-your-first-dictation). **Skip setup** exits the guide. Dictation still needs a working language pack, microphone and shortcut.
+Launch **Wispo ASR** from the application menu or run `wispo-asr` as your desktop user. Follow the [first-run steps](../README.md#try-your-first-dictation). If you skipped setup, reopen it under **About → Run setup again**.
 
-Wispo uses two separate kinds of keyboard access.
+Wispo needs two kinds of keyboard access. Use the practice step to tell which one needs attention.
 
-| Access | Purpose | How to check |
-| --- | --- | --- |
-| Linux input events | Detect shortcut press and release across applications | The practice step reacts when you hold the shortcut. |
-| Desktop portal | Send the finished text to the focused application | Click **Check access** and approve keyboard control. Then try a text editor. |
+| What happens | What to check |
+| --- | --- |
+| Holding the shortcut does nothing | Wispo reads key presses and releases from Linux input devices. Check [device permissions](#shortcut-unavailable) and try **General → Trigger → Right Ctrl**. |
+| Practice text appears, but nothing reaches your editor | Practice stays inside Wispo. Click **Check access** to request keyboard control through the XDG RemoteDesktop portal. Allow the request, finish setup and try a plain text editor. |
 
-A practice result confirms that speech recognition worked. It stays inside Wispo even if the desktop denied permission to type elsewhere. The desktop may ask again if it cannot restore a previous session. A hidden startup can defer this prompt until the first insertion.
+Your desktop may prompt again if it cannot restore the previous permission. When Wispo starts in the background, the prompt may appear on the first insertion.
 
 ### Shortcut unavailable
 
-Check whether the desktop account can read its keyboard event device. These checks list permissions without recording keystrokes.
+If the shortcut already works, skip this section. To inspect the device permissions and your group membership, run the following commands.
 
 ```bash
 id -nG
-ls -l /dev/input/by-id/*-event-kbd /dev/input/event*
+ls -l /dev/input/event*
 ```
 
-Some built-in keyboards have no `by-id` entry. If the relevant device belongs to the `input` group and the account lacks access, ask your administrator about device permissions.
+On a managed machine, ask your administrator about keyboard access. On a personal system where the keyboard device belongs to the `input` group, adding your account to that group is one option.
 
-**The `input` group grants broad access to input devices, including keystrokes, to processes running as your account.** Skip this step if your shortcut already works. On a personal Ubuntu system, if you accept that access, you can add your account to the group.
+**Membership in the [input group](https://wiki.archlinux.org/title/Users_and_groups#Group_list) can let other programs running as your user read keystrokes across applications.** Only use this command if you accept that access.
 
 ```bash
 sudo usermod -aG input "$USER"
 ```
 
-Sign out completely and sign back in for the change to apply. Run Wispo as your normal user. Uninstalling the app leaves group membership unchanged. If you added it solely for Wispo and no longer need it, use `sudo gpasswd -d "$USER" input` and sign out and back in again.
+Sign out completely, sign back in and restart Wispo. Uninstalling Wispo leaves group membership unchanged. If you joined solely for Wispo, you can remove that membership with `sudo gpasswd -d "$USER" input` and sign out and back in.
 
-## Everyday use
+## Recover a dictation
 
-- **Run in background** hides Settings while keeping the shortcut available. Reopen the app to show Settings, even on desktops without a tray icon.
-- **Launch Wispo ASR on startup** creates a launcher for your desktop login. **Start in background** hides Settings on that launch. Both are off on a fresh profile.
-- **Close** quits the app. From a terminal, use `wispo-asr service --quit` to stop a background instance.
+If Wispo reports an insertion failure, check your editor for partial text first. The desktop app keeps the latest failed phrase in memory for up to **60 seconds**.
+
+- **Retry** sends the whole phrase again. Click it, focus the destination and tap your dictation shortcut once.
+- **Copy text** puts the phrase on the clipboard so you can paste it yourself. Clipboard history may retain it.
+- **Dismiss** discards the recovery copy.
+
+Wispo cannot tell whether the receiving application accepted every character. A missing or incomplete phrase may have no recovery prompt.
 
 ## Troubleshooting
 
 | Symptom | What to try |
 | --- | --- |
-| No response to the shortcut | Check input access above, then **General → Trigger → Reset**. Try **Right Ctrl** if the desktop already uses the combination. |
-| No microphone level | Run `wpctl status`. Check the selected input and mute state. In **Audio**, click **Rescan**, choose an input and click **Test Mic**. |
-| Quiet words disappear | Turn off **Filter quiet pauses during dictation**. If needed, try the **Quiet** detection preset with the microphone test. |
-| A language is unavailable | Download it in **General → Language**. For **Auto-detect**, install at least one spoken language and select candidates. Check network connectivity and free space if verification fails. |
-| Practice works but typing fails | Repeat **About → Run setup again → Check access**. Keep the target focused through insertion. Test in a plain text editor first. |
-| Symbols appear on the wrong keys | The direct typing path uses a US keyboard map. Try a US layout when dictating. |
-| Multiline or non-Latin text fails | Check `echo "$XDG_SESSION_TYPE"`, `command -v wl-copy wl-paste` and whether the target accepts Ctrl + V. Copy plain text first if Wispo cannot preserve the previous clipboard format. Some terminals use a different paste shortcut. |
-| Only part of a phrase appeared | Inspect the destination before retrying. **Retry** sends the entire phrase. **Copy text** lets you paste it manually. |
-| A source checkout opens instead of the package | Quit Wispo. Check the `Exec=` entry in `~/.local/share/applications/com.wispo.ASR.desktop`. If it points to the checkout, move that launcher aside, then open `/usr/bin/wispo-asr`. Toggle startup off and on to recreate its launcher. |
+| The shortcut stops working after closing Settings | Relaunch Wispo and choose **Run in background**. Closing the window quits the service. |
+| The microphone meter stays flat | Check the input and mute state with `wpctl status`. Open **Audio → Rescan**, choose a microphone and click **Test Mic**. |
+| Soft words disappear | Turn off **Filter quiet pauses during dictation**. If you want filtering, try the **Quiet** preset. |
+| Auto-detect has no choices | Download a spoken language first. The detector needs at least one installed speech pack. See [automatic detection](languages.md#automatic-detection). |
+| The wrong symbols appear | Direct typing uses a US keyboard map. Try a US input layout. |
+| Accents, non-Latin text or paragraph breaks fail | Check that `echo "$XDG_SESSION_TYPE"` prints `wayland`, that `command -v wl-copy wl-paste` finds both tools and that the destination accepts Ctrl + V. Try copying plain text first if the clipboard contains an unsupported format. |
+| The app menu opens a source checkout | Quit Wispo. Inspect `Exec=` in `~/.local/share/applications/com.wispo.ASR.desktop`. Move that file aside if it points to the checkout, then launch `/usr/bin/wispo-asr`. Recreate any startup entry from Settings. |
 
-If the problem persists, check the last service messages. Replace the default state path if you set `XDG_STATE_HOME`.
+For an [issue report](https://github.com/Master-Faraz/Wispo-ASR/issues), include your desktop, session type, installation method and the steps that reproduce the problem. Review log excerpts for personal paths and device names before sharing them.
 
 ```bash
 wispo-asr --version
 tail -n 60 "${XDG_STATE_HOME:-$HOME/.local/state}/wispo-asr/service.log"
 ```
 
-Review logs for personal paths or device names before attaching excerpts to an [issue](https://github.com/Master-Faraz/Wispo-ASR/issues).
+## Upgrade
+
+To upgrade the Debian package, quit Wispo, download the new file and repeat the APT install command with its new filename. Installing a local package does not add an APT repository. To upgrade an archive installation, uninstall the old copy first and follow the new archive’s instructions.
 
 ## Uninstall
 
-Disable startup and quit Wispo first. Choose the command for your installation method. Both keep your [personal settings and downloads](configuration.md#files-and-privacy).
+Before switching package formats or removing Wispo, turn off **General → System → Launch Wispo ASR on startup** while the app is still open. Close Settings to quit or run `wispo-asr service --quit` from a terminal. Then use the command for your installation. Both methods keep your [settings, dictionary and models](configuration.md#files-and-privacy).
 
 **Debian package**
 
@@ -119,22 +111,18 @@ Disable startup and quit Wispo first. Choose the command for your installation m
 sudo apt remove wispo-asr
 ```
 
-**Tarball**
+**Linux archive**
 
 ```bash
 sudo /opt/wispo-asr/uninstall.sh
 ```
 
-### Fresh start after an APT installation
+### Reset an APT installation
 
-For a complete reset, use the script from a [source checkout](../CONTRIBUTING.md). Run it as your desktop user. It invokes sudo only for APT. Preview the exact paths first.
+For a full reset, run this preview as your desktop user from a [source checkout](../CONTRIBUTING.md#set-up-a-checkout).
 
 ```bash
 python3 scripts/uninstall_apt.py --dry-run
 ```
 
-**The next command permanently deletes the current user's settings, dictionary, language packs, logs, portal token, local launchers, icons and Wispo cache.** Back up anything you want to keep. The script also purges the package if installed. It can clear the shared profile even after APT has already removed the app.
-
-```bash
-python3 scripts/uninstall_apt.py --purge
-```
+Review the paths and back up anything you want to keep. Running `python3 scripts/uninstall_apt.py --purge` permanently removes the listed user data, including the dictionary, downloads, logs and portal token. It also purges the APT package if installed. Source builds share that profile.
