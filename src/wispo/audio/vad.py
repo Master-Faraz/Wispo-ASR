@@ -1,9 +1,7 @@
-"""Decide whether the latest microphone frame contains speech.
+"""Measure speech activity for microphone tests and optional pause filtering.
 
-Live transcription needs text while the person is still talking, so this detector marks
-each short frame as speech or silence. A high-pass copy is used for the
-loudness measurement only. The samples stored for TinyASR stay untouched,
-because the model was trained on ordinary microphone audio, not filtered audio.
+Only the detector sees the high-pass signal. Recognition receives the
+original speech samples, including any retained pre-roll.
 """
 
 from __future__ import annotations

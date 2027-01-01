@@ -1,4 +1,4 @@
-"""`python -m wispo.transcribe`"""
+"""Run terminal dictation with python -m wispo.transcribe."""
 
 from wispo.cli import transcribe_main
 

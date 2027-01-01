@@ -1,0 +1,53 @@
+name: Bug report
+description: Report a reproducible problem with Wispo ASR on Linux
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security issue, follow [the private reporting instructions](https://github.com/Master-Faraz/Wispo-ASR/blob/main/SECURITY.md).
+        Use a made-up dictation example. Leave out personal audio, transcripts, dictionary entries and portal tokens.
+  - type: input
+    id: version
+    attributes:
+      label: Wispo version or commit
+      description: Run `wispo-asr --version` or provide the commit for a source build.
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation method
+      options:
+        - Debian package (.deb)
+        - Linux archive (.tar.gz)
+        - Source checkout
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Distribution, desktop and session type
+      placeholder: Ubuntu 26.04, GNOME, Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: For dictation problems, include the language, shortcut, live transcription setting and destination app.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant error messages
+      description: Share a short excerpt with personal details removed.
+      render: text

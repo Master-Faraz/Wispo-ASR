@@ -9,8 +9,9 @@ wheels/
 # Virtual environments & test caches
 .venv/
 .pytest_cache/
+.ruff_cache/
 
-# whisper.cpp build and downloaded weights
+# Native runtime, downloaded weights and older local builds
 third_party/whisper.cpp/
 native/build/
 models/*.bin

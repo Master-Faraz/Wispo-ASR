@@ -1,9 +1,7 @@
-"""Turn a finished transcript into US-layout key presses.
+"""Map text to physical key events for a US keyboard layout.
 
-GNOME's remote-desktop portal accepts evdev keycodes, not a Unicode string.
-This machine's layout is US, so each character becomes the key that produces
-it, plus Shift when the character is on the shifted row. The clipboard is
-not involved.
+The portal accepts keycodes. The caller routes multiline text and characters
+outside this map to the Wayland clipboard before generating any key events.
 """
 
 from __future__ import annotations

@@ -6,7 +6,6 @@ from wispo.injection import clipboard
 from wispo.injection.keymap import KEY_LEFTCTRL, KEY_V
 from wispo.injection.portal import PortalError, PortalKeyboard
 
-
 SAMPLE = "मेरा नाम फ़राज़ अली अहमद है। Is this the new model?"
 
 

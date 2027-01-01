@@ -1,10 +1,14 @@
-"""Push-to-talk capture with live or full-recording TinyASR recognition."""
+"""Manage one shortcut hold from microphone start to final text.
+
+Streaming sends frames to a native session. Deferred recognition retains
+PCM until release. Both paths share pause filtering and spoken formatting.
+"""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Callable
 
 import numpy as np
 

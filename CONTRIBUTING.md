@@ -4,6 +4,22 @@
 
 For a packaged installation, see [Install on Linux](README.md#install-on-linux). The steps below are for building and testing the Linux app on Ubuntu 26.04 with GNOME on Wayland.
 
+## Repository map
+
+Start with the [architecture diagram](docs/architecture.md#component-map) to find the owner of a behavior. The [execution flow](docs/execution-flow.md) traces the actual calls and links symptoms to tests.
+
+| Path | What to look for |
+| --- | --- |
+| `src/wispo/__main__.py`, `cli.py`, `service.py` | Entry point, command selection, desktop session and listener loop |
+| `src/wispo/application.py` | One recording, including the transition from audio frames to final text |
+| `src/wispo/hotkey/`, `audio/`, `asr/` | Linux key events, microphone input and the TinyASR library interface |
+| `src/wispo/processing/`, `injection/` | Formatting, dictionary rules and delivery to the editor |
+| `src/wispo/settings.py`, `setup_flow.py`, `hud.py`, `assets/` | GTK controls, onboarding, floating preview, styles, icons and sample WAV |
+| `tests/` | Unit tests, simulated desktop interactions and optional native recognition tests |
+| `scripts/`, `packaging/` | Native build, package assembly, launchers, installers and removal |
+| `docs/`, `public/` | User and developer guides and the README screenshots |
+| `.github/` | Linux checks, issue forms and pull request template |
+
 ## Set up a checkout
 
 Install [uv](https://docs.astral.sh/uv/) first. Wispo requires Python 3.12 or later. This checkout pins Python 3.14 for development. Use the system interpreter so the GTK bindings match Python.
@@ -57,7 +73,9 @@ Quit Wispo and exit that shell to return to your usual profile. The temporary di
 
 ## Run tests
 
-Run these commands from the repository root. The download prepares English, the shared voice detector and TinyLID for the native tests. Your selected language stays unchanged.
+The GitHub workflow runs Ruff, shell syntax checks and pytest under a virtual display on Ubuntu. It uses the system Python for GTK and skips native recognition tests when their library or models are absent. To run the same lint checks locally, use `uvx ruff@0.17.8 check src tests scripts`. For a local test run without model downloads, use `uv run pytest -q -rs`.
+
+For native coverage, build the engine and run these commands from the repository root. The download prepares English, the shared voice detector and TinyLID for the native tests. Your selected language stays unchanged.
 
 ```bash
 uv run wispo-asr download en auto
@@ -93,6 +111,19 @@ The script rebuilds TinyASR if either native file is missing or the native build
 
 Both formats include the CPU runtime and license, documentation, screenshots, sample configuration and sample WAV. Speech packs stay outside the packages.
 
+### Build from a release tag
+
+Use a fresh checkout of the intended tag for published packages. This keeps local edits, ignored native libraries and experimental files out of the release. After creating the tag for the version in `pyproject.toml`, run the following from the repository root.
+
+```bash
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+release_dir=$(mktemp -d)
+git clone --branch "v$version" --single-branch . "$release_dir/source" &&
+  (cd "$release_dir/source" && git describe --tags --exact-match && bash scripts/package.sh)
+```
+
+Use the outputs in `$release_dir/source/dist/` for that tag. Check the version printed by the build against the tag before uploading. For a correction after publication, create a new patch release and keep the existing tag intact.
+
 ### Release checks
 
 1. Align the versions in `pyproject.toml`, `src/wispo/__init__.py` and `packaging/deb/control`. Run `uv lock` after changing project metadata. Check the runtime pins in `packaging/tarball/requirements-runtime.txt` against `uv.lock`.
@@ -102,7 +133,7 @@ Both formats include the CPU runtime and license, documentation, screenshots, sa
 
 ## Propose a change
 
-Check [existing issues](https://github.com/Master-Faraz/Wispo-ASR/issues) for related work. Create a branch from `main` in your fork and open a pull request against `main`. Describe the problem, what changed and the checks you ran. Include a regression test for bug fixes when possible.
+For sensitive reports, use the [private reporting instructions](SECURITY.md). For other changes, check [existing issues](https://github.com/Master-Faraz/Wispo-ASR/issues) for related work. Create a branch from `main` in your fork and open a pull request against `main`. Describe the problem, what changed and the checks you ran. Include a regression test for bug fixes when possible.
 
 For desktop issues, include the distribution, session type, desktop, language code and installation method. For performance changes, compare the same sample, thread count and recording mode. Report recognition and insertion times separately.
 

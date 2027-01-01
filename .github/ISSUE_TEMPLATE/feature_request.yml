@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest a change to Wispo ASR
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe where you get stuck with the current app. Use fictional examples for dictation.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: How should Wispo behave?
+      description: Include an example of what you would say or do and the result you expect.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives you have tried

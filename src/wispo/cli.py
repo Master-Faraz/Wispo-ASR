@@ -52,12 +52,12 @@ def transcribe_main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--key",
         default="leftctrl",
-        help="Key to hold while speaking (leftctrl, rightctrl, rightalt, leftalt, space).",
+        help="Key to hold while speaking (leftctrl, rightctrl, rightalt, leftalt, leftmeta, rightmeta, space).",
     )
     parser.add_argument(
         "--inject",
         action="store_true",
-        help="Type the finished sentence into the focused window. Hold Ctrl and the Windows key.",
+        help="Type the finished sentence into the focused window. Hold your configured shortcut.",
     )
     args = parser.parse_args(argv)
     config = _asr_config(parser, args)

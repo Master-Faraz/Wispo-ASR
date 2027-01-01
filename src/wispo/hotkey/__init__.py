@@ -1,1 +1,1 @@
-"""Keyboard edge used by the test CLI. The ASR engine does not import this."""
+"""Detect shortcut presses and releases for desktop and terminal dictation."""

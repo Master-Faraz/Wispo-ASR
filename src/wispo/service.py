@@ -1,14 +1,7 @@
-"""Background Wispo service.
+"""Coordinate GTK, the session bus and the dictation listener.
 
-    uv run python -m wispo.service
-
-Hold the configured shortcut, speak, and release. The finished sentence is
-typed into the focused window via the XDG RemoteDesktop portal.
-
-Use Run in background to hide Settings. Closing the window quits Wispo.
-
-Starting a second instance while the service is already running opens the
-settings window instead of starting another listener.
+GTK owns the windows. The listener owns the recognizer and portal session
+and handles shortcut, configuration, sleep and shutdown signals in order.
 """
 
 from __future__ import annotations
@@ -288,8 +281,8 @@ def _listen(
                     if recording:
                         try:
                             app.stop_recording(discard=True)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logging.warning("Could not discard recording (%s)", type(exc).__name__)
                         recording = False
                         if status is not None:
                             status.set_state("idle")
@@ -299,12 +292,12 @@ def _listen(
                     was_loaded = app.engine.loaded
                     try:
                         app.capture.stop()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.warning("Could not stop capture (%s)", type(exc).__name__)
                     try:
                         app.engine.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.warning("Could not release recognizer (%s)", type(exc).__name__)
                     if hold is not None:
                         hold.reset()
                     while sleep_event.is_set() and not stop_event.is_set():
@@ -325,6 +318,8 @@ def _listen(
                     logging.info("resumed from system suspend; listener ready")
                     continue
 
+                # Each item is a complete snapshot. Apply only the newest one
+                # so a recording keeps the language and rules it started with.
                 if reload_queue is not None and not recording and not reload_queue.empty():
                     pending_cfg = None
                     while not reload_queue.empty():
@@ -335,12 +330,10 @@ def _listen(
                     if pending_cfg is not None:
                         new_config = pending_cfg
 
-                        # 1. Dictionary update
                         if new_config.dictionary != config.dictionary:
                             dictionary = DictionaryProcessor(new_config.dictionary)
                             logging.info("dictionary updated (%d entries)", len(new_config.dictionary))
 
-                        # 2. VAD update
                         if new_config.vad != config.vad:
                             app.update_vad(
                                 rms_threshold=new_config.vad.rms_threshold,
@@ -350,7 +343,6 @@ def _listen(
                             )
                             logging.info("VAD parameters updated")
 
-                        # 3. Audio device update
                         if new_config.audio.device != config.audio.device:
                             try:
                                 app.update_audio_device(new_config.audio.device)
@@ -359,13 +351,13 @@ def _listen(
                                 logging.exception("failed to update audio input device")
                                 new_config = replace(new_config, audio=config.audio)
 
-                        # 4. Hotkey update
                         new_chord = tuple(k.lower() for k in new_config.hotkey.keys)
                         old_chord = tuple(k.lower() for k in config.hotkey.keys)
                         if new_chord != old_chord:
                             try:
                                 replacement = HoldChord(new_config.hotkey.keys)
                                 replacement.wakeup = wakeup
+                                # Keep the current binding alive if the new one cannot open a keyboard.
                                 replacement.start()
                                 hold.stop()
                                 hold = replacement
@@ -384,15 +376,14 @@ def _listen(
                                     if overview is not None:
                                         try:
                                             overview.stop()
-                                        except Exception:
-                                            pass
+                                        except Exception as exc:
+                                            logging.warning("Could not restore overview key (%s)", type(exc).__name__)
                                         overview = None
                                 logging.info("hotkey updated")
                             except (RuntimeError, OSError):
                                 logging.warning("shortcut unavailable, retaining previous shortcut")
                                 new_config = replace(new_config, hotkey=config.hotkey)
 
-                        # 5. Model update (also handles initial load after downloading a missing default model)
                         if not app.engine.loaded and not language_installed(new_config.asr.tinyasr_language):
                             # Other preferences can be saved before the first pack is installed.
                             if settings is not None:
@@ -481,6 +472,7 @@ def _listen(
                     logging.info("hotkey up: stopping recording and finalizing")
                     if status is not None:
                         status.set_state("processing")
+                    # Let GTK restore focus while the listener decodes the tail.
                     ready = hud.finish(wait_hide=False) if hud is not None else None
                     text = app.stop_recording()
                     recording = False
@@ -525,8 +517,8 @@ def _listen(
                 if recording:
                     try:
                         app.stop_recording(discard=True)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.warning("Could not discard recording (%s)", type(exc).__name__)
                     recording = False
                 if status is not None:
                     status.set_state("idle")

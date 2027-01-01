@@ -1,1 +1,1 @@
-"""Text changes applied after the final transcript. The ASR engine does not import this."""
+"""Apply spoken commands and user dictionary rules to finalized text."""

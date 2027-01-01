@@ -1,4 +1,4 @@
-"""The only method the rest of the app needs from an injector."""
+"""Define the lifetime of a reusable text insertion session."""
 
 from __future__ import annotations
 

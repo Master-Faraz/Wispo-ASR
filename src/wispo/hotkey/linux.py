@@ -1,12 +1,8 @@
-"""Hold-to-talk from the Linux input device.
+"""Track shortcut state across readable Linux keyboard devices.
 
-A terminal only reports that a key was pressed, not that it was released.
-Reading /dev/input/event* gives both edges, so key-down can start the
-microphone and key-up can stop it. The account needs to be in the `input`
-group for those device files to be readable.
-
-The event layout is the kernel's input_event: two 64-bit time fields, then
-type, code, and value. value 1 is press, 0 is release, 2 is auto-repeat.
+The listener needs both edges of a key press. Linux input events provide
+them even when the focused application owns the keyboard. The event layout
+below uses the 64-bit Linux input_event ABI.
 """
 
 from __future__ import annotations
@@ -363,6 +359,8 @@ class HoldChord:
                                 self._down.add(code)
                             elif value == 0:
                                 self._down.discard(code)
+                            # Only the press needs to wake an idle listener. During
+                            # recording it checks held after each microphone read.
                             if chord_satisfied(self._down, self.groups):
                                 self.held.set()
                                 if self.wakeup is not None:

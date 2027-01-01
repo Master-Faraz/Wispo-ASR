@@ -1,1 +1,1 @@
-"""Text insertion. The ASR engine does not import this package."""
+"""Insert final text using portal key events or a temporary Wayland paste."""

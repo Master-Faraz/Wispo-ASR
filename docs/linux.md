@@ -30,7 +30,7 @@ Once the system dependencies are installed, the archive installer can run offlin
 
 ### Audio requirements
 
-Wispo uses WirePlumber’s `wpctl` to find microphones and ALSA to capture audio from PipeWire. On Ubuntu, install the audio components if missing.
+Wispo uses WirePlumber’s `wpctl` to find microphones and ALSA to capture audio from PipeWire. If microphone discovery fails on v1.0.0, a missing `wpctl` can prevent the listener from starting. On Ubuntu, install missing audio components and restart Wispo.
 
 ```bash
 sudo apt install wireplumber pipewire-alsa

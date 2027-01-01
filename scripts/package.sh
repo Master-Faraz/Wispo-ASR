@@ -44,7 +44,7 @@ copy_native_runtime() {
 copy_documentation() {
     local destination="$1"
     mkdir -p "${destination}/docs" "${destination}/public"
-    cp README.md CONTRIBUTING.md "${destination}/"
+    cp README.md CONTRIBUTING.md CHANGELOG.md SECURITY.md "${destination}/"
     cp docs/*.md "${destination}/docs/"
     cp public/GUI.png public/Transcription.png "${destination}/public/"
 }

@@ -1,13 +1,7 @@
-"""Hold-to-talk through GNOME's global shortcut portal.
+"""Alternative GlobalShortcuts client for compositor-managed bindings.
 
-Reading the keyboard directly still delivers Left Ctrl, but GNOME also sees
-those keys. Super would open the overview. A shortcut registered here is
-handled by the compositor: Activated is the press, Deactivated is the
-release, and the chord is not delivered to the rest of the desktop.
-
-The trigger string uses the XDG shortcut spec. Super is named LOGO there,
-so the preferred chord is CTRL+LOGO. The first bind shows a dialog where
-the combination can be confirmed or changed.
+The desktop service uses linux.HoldChord because a compositor can reject
+modifier-only bindings. The separate RemoteDesktop portal handles typing.
 """
 
 from __future__ import annotations

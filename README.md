@@ -92,8 +92,11 @@ Multiline text and some characters use a temporary Wayland clipboard paste. Clip
 | [Languages](docs/languages.md) | Pack sizes, language codes and automatic detection |
 | [Settings](docs/configuration.md) | Microphone, formatting, dictionary, CPU settings and local files |
 | [Command line](docs/cli.md) | Downloads, terminal dictation and WAV benchmarks |
-| [Architecture](docs/architecture.md) | Audio capture, recognition and text insertion |
+| [Architecture](docs/architecture.md) | Component diagram, source files, threads and model lifetime |
+| [Execution flow](docs/execution-flow.md) | Follow a shortcut press through the code and find where to debug a symptom |
 | [Contributing](CONTRIBUTING.md) | Source builds, tests and packaging |
+
+See the [changelog](CHANGELOG.md) for release history. To report a security issue privately, follow the [security policy](SECURITY.md).
 
 ## License and credits
 

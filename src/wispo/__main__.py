@@ -1,3 +1,5 @@
+"""Set the Linux process name before importing the command dispatcher."""
+
 from pathlib import Path
 
 

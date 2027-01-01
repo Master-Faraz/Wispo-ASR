@@ -1,12 +1,7 @@
-"""Type into the focused window through the XDG RemoteDesktop portal.
+"""Send text to the focused window via the XDG RemoteDesktop portal.
 
-Mutter does not implement the virtual-keyboard protocol that wtype needs.
-The portal's NotifyKeyboardKeycode path is implemented by the GNOME portal
-on this machine and delivers evdev keycodes to the focused application.
-The session is opened once and kept for every later insert() call.
-
-The first successful Start() shows a permission dialog. A restore token is
-saved so later launches can skip it when the desktop still honors the grant.
+Reuse a keyboard session across insertions. A saved restore token lets the
+desktop decide whether a new session needs another permission prompt.
 """
 
 from __future__ import annotations
@@ -21,9 +16,9 @@ from jeepney.bus_messages import MatchRule, message_bus
 from jeepney.io.blocking import open_dbus_connection
 
 from wispo.injection.base import TextInjector
-from wispo.paths import state_dir
 from wispo.injection.clipboard import ClipboardError, paste_text
 from wispo.injection.keymap import KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_V, key_events, needs_paste
+from wispo.paths import state_dir
 
 _BUS = "org.freedesktop.portal.Desktop"
 _PATH = "/org/freedesktop/portal/desktop"

@@ -1,4 +1,4 @@
-"""The only method the rest of the app needs from a text processor."""
+"""Define the interface for a final-text transformation."""
 
 from __future__ import annotations
 

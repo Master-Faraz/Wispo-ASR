@@ -1,11 +1,7 @@
-"""Read the Linux microphone as 16 kHz mono float samples.
+"""Capture 16 kHz mono PCM from ALSA on a dedicated reader thread.
 
-TinyASR expects that exact shape: 16 kHz, one channel, float32 in
-[-1, 1]. ALSA is used directly because libasound is already on the machine
-and the capture path should not grow a PortAudio dependency.
-
-One read() call returns one frame. The engine feeds that frame to the VAD
-and, when the VAD says speech, into the recognizer.
+A bounded queue decouples blocking reads from recognition. The consumer
+can drain frames already captured after the microphone has stopped.
 """
 
 from __future__ import annotations
@@ -82,7 +78,7 @@ class AudioCapture:
         if rc < 0:
             raise _alsa_error(rc, f"opening microphone {self.description!r}")
         # soft_resample=1 lets PipeWire/ALSA give us 16 kHz even when hardware runs at another rate.
-        # Use 1,500,000 µs (1.5 seconds) buffer to ensure hardware never overflows during inference.
+        # Request extra buffering for scheduling delays while the CPU is decoding.
         latency_us = 1_500_000
         rc = _alsa.snd_pcm_set_params(
             handle,
@@ -181,10 +177,8 @@ class AudioCapture:
 
     def stop(self) -> None:
         self._stop_event.set()
-        # Drop the stream BEFORE joining the thread. snd_pcm_readi() is a
-        # blocking kernel call; the capture thread may be blocked inside it
-        # for up to the configured 1.5s hardware latency. snd_pcm_drop()
-        # interrupts it immediately so the thread exits cleanly.
+        # Interrupt a blocking snd_pcm_readi before joining the reader.
+        # Otherwise key-up can wait for the entire hardware buffer period.
         if self._pcm.value is not None:
             try:
                 _alsa.snd_pcm_drop(self._pcm)

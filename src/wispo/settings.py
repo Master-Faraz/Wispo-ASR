@@ -1,14 +1,11 @@
-"""Settings window for Wispo ASR.
+"""Own the GTK controls and persist edits to the shared desktop profile.
 
-    uv run python -m wispo.settings
-
-Light utility aesthetic with warm off-white surfaces, hairline dividers,
-charcoal keycaps, and vermilion-orange active accents.
+The service applies each saved configuration between recordings. A reload
+can fail after a newer edit, so restore_settings compares both snapshots.
 """
 
 from __future__ import annotations
 
-import html
 import math
 import os
 import subprocess
@@ -24,24 +21,24 @@ from wispo.asr.packs import LANGUAGES, PACK_FILES, TINYASR_PAR
 from wispo.asr.tinyasr import installed_languages
 from wispo.asr.tinyasr import library_path as tinyasr_library_path
 from wispo.audio.capture import AudioCapture
+from wispo.audio.sources import list_microphones, resolve_mic
 from wispo.audio.vad import EnergyVad
-from wispo.metrics import process_rss_mb
-from wispo.audio.sources import _node_name, parse_wpctl_sources, resolve_mic
 from wispo.config import DictionaryEntry, HotkeyConfig, config_path, load_config, save_user_settings
 from wispo.desktop import APP_ID, read_autostart, set_autostart
 from wispo.hotkey.linux import capture_chord, format_chord
+from wispo.metrics import process_rss_mb
 from wispo.models import (
-    download_model, download_tinypar, language_download_size, language_installed, tinypar_installed,
+    download_model,
+    download_tinypar,
+    language_download_size,
+    language_installed,
+    tinypar_installed,
 )
 from wispo.paths import model_dir
 from wispo.processing.dictionary import DictionaryProcessor
 from wispo.processing.formatting import format_spoken
 from wispo.recovery import Recovery
 from wispo.setup_flow import SetupFlow
-
-
-def pango_esc(text: str) -> str:
-    return html.escape(str(text))
 
 
 def _format_bytes(bytes_count: int) -> str:
@@ -324,9 +321,7 @@ class SettingsApp:
         self._dict_test_input = None
         self._dict_test_output = None
 
-    # -------------------------------------------------------------------------
     # Helpers
-    # -------------------------------------------------------------------------
     def _svg_paintable(self, name: str, pixel_size: int | None = None):
         from gi.repository import Gdk, GdkPixbuf, Gio, GLib
 
@@ -483,9 +478,7 @@ class SettingsApp:
             pct = f" · {self._loading_percent}%" if self._loading_percent > 0 else ""
             self._status_label.set_text(f"{self._engine_title}{pct}")
 
-    # -------------------------------------------------------------------------
     # Window Shell
-    # -------------------------------------------------------------------------
     def build(self, app):
         from gi.repository import Pango
 
@@ -512,16 +505,13 @@ class SettingsApp:
         root.set_hexpand(True)
         root.set_vexpand(True)
 
-        # 1. Draggable header bar
         header_handle = gtk.WindowHandle()
         header_handle.set_child(self._build_header())
         root.append(header_handle)
 
-        # 2. Horizontal tab bar
         self._tabs = self._build_tab_bar()
         root.append(self._tabs)
 
-        # 3. Page stack
         self._main_stack = gtk.Stack()
         self._main_stack.set_transition_type(gtk.StackTransitionType.CROSSFADE)
         self._main_stack.set_transition_duration(120)
@@ -534,7 +524,6 @@ class SettingsApp:
         self._main_stack.add_named(self._build_about_panel(), "about")
         root.append(self._main_stack)
 
-        # 4. Ultra-thin loading strip + bottom status bar
         self._loading_pbar = gtk.ProgressBar()
         self._loading_pbar.add_css_class("footer-progress")
         self._loading_pbar.set_fraction(self._loading_percent / 100.0)
@@ -706,9 +695,7 @@ class SettingsApp:
 
         return footer
 
-    # -------------------------------------------------------------------------
     # Window Actions
-    # -------------------------------------------------------------------------
     def _on_maximized_notify(self, window, _pspec) -> None:
         is_max = window.is_maximized() or window.is_fullscreen()
         self._update_maximized_state(is_max)
@@ -778,9 +765,7 @@ class SettingsApp:
         if self._main_stack:
             self._main_stack.set_visible_child_name(target_tag)
 
-    # -------------------------------------------------------------------------
     # Engine Status API (called by wispo.service)
-    # -------------------------------------------------------------------------
     def set_loading_progress(self, percent: int, title: str = "Loading Engine...", subtitle: str = "") -> None:
         from gi.repository import GLib
 
@@ -816,15 +801,7 @@ class SettingsApp:
 
         GLib.idle_add(_update)
 
-    def set_engine_status(self, state: str, title: str, subtitle: str = "") -> None:
-        if state == "ready":
-            self.set_model_loaded(subtitle)
-        elif state == "initializing":
-            self.set_loading_progress(10, title, subtitle)
-
-    # -------------------------------------------------------------------------
     # Tab 1: General (Trigger, Behavior, Language, System)
-    # -------------------------------------------------------------------------
     def _build_general_panel(self):
         gtk = self.gtk
         scroller = gtk.ScrolledWindow()
@@ -858,7 +835,6 @@ class SettingsApp:
         heading.add_css_class("section-heading")
         sec.append(heading)
 
-        # Shortcut + keycaps + Reset + Record
         row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
 
         lbl = gtk.Label(label="Shortcut", xalign=0)
@@ -889,7 +865,6 @@ class SettingsApp:
 
         sec.append(row)
 
-        # Quick preset chips (wrapping gracefully at narrow widths)
         flow = gtk.FlowBox()
         flow.set_selection_mode(gtk.SelectionMode.NONE)
         flow.set_homogeneous(False)
@@ -1003,7 +978,7 @@ class SettingsApp:
         self._formatting = gtk.Switch(active=streaming.smart_formatting, valign=gtk.Align.CENTER,
                                       css_classes=["wispo-switch"])
         self._formatting.set_tooltip_text(
-            "Try “new paragraph”, “question mark” or “faraz at gmail dot com” in Dictionary."
+            "Try “new paragraph”, “question mark” or “alex at example dot com” in Dictionary."
         )
         self._formatting.connect("notify::active", self._schedule_save)
         self._formatting.connect("notify::active", self._update_dict_playground)
@@ -1289,7 +1264,6 @@ class SettingsApp:
 
         sec.append(self._hairline())
 
-        # Collapsible Performance disclosure row
         num_cores = os.cpu_count() or 1
         self._hardware_threads = min(self._hardware_threads, num_cores)
 
@@ -1410,9 +1384,7 @@ class SettingsApp:
             self._speed_dialog.stop()
             self._speed_dialog = None
 
-    # -------------------------------------------------------------------------
     # Tab 2: Audio (Input Device, Level & Detection)
-    # -------------------------------------------------------------------------
     def _build_audio_panel(self):
         gtk = self.gtk
         scroller = gtk.ScrolledWindow()
@@ -1473,28 +1445,14 @@ class SettingsApp:
                 "tag": "",
             },
         ]
-        try:
-            completed = subprocess.run(
-                ["wpctl", "status"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=2.0,
-            )
-            sources = parse_wpctl_sources(completed.stdout)
-            for sid, desc in sources:
-                node = _node_name(sid)
-                if node:
-                    is_digital = "digital" in desc.lower()
-                    tag = "Internal Mic" if is_digital else "Stereo Mic"
-                    devices.append({
-                        "id": node,
-                        "name": desc,
-                        "tooltip": f"PipeWire node: {node}",
-                        "tag": tag,
-                    })
-        except Exception:
-            pass
+        for node, desc in list_microphones():
+            tag = "Internal Mic" if "digital" in desc.lower() else "Stereo Mic"
+            devices.append({
+                "id": node,
+                "name": desc,
+                "tooltip": f"PipeWire node: {node}",
+                "tag": tag,
+            })
         return devices
 
     def _render_device_rows(self) -> None:
@@ -1570,7 +1528,6 @@ class SettingsApp:
         hdr.append(test_btn)
         sec.append(hdr)
 
-        # Custom Cairo-rendered segmented LED meter + aligned dB labels
         meter = gtk.DrawingArea()
         meter.set_content_height(50)
         meter.set_hexpand(True)
@@ -1592,7 +1549,6 @@ class SettingsApp:
         row.append(self._filter_pauses)
         sec.append(row)
 
-        # Controls row: segmented preset pills + threshold readout + live state
         ctrl_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
 
         seg_group = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=2)
@@ -1627,7 +1583,6 @@ class SettingsApp:
         ctrl_row.append(speech_lbl)
         sec.append(ctrl_row)
 
-        # Collapsible fine-tuning sliders (keeps Audio tab clean while preserving all knobs)
         disc_btn = gtk.Button()
         disc_btn.add_css_class("disclosure-row")
         disc_btn.set_cursor_from_name("pointer")
@@ -1772,7 +1727,6 @@ class SettingsApp:
             round_rect(x, bar_y, bar_w, bar_h, radius)
             cr.fill()
 
-        # Threshold marker line mapped to exact dB position of _vad_rms_threshold
         thresh_db = 20.0 * math.log10(max(self._vad_rms_threshold, 1e-4))
         thresh_frac = db_to_frac(thresh_db)
         tx = pad_x + thresh_frac * usable_w
@@ -1783,7 +1737,6 @@ class SettingsApp:
         cr.line_to(tx, bar_y + bar_h + 3.0)
         cr.stroke()
 
-        # Evenly spaced dB scale labels matching the piecewise curve
         cr.select_font_face("Ubuntu Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         cr.set_font_size(10.5)
         cr.set_source_rgb(0.49, 0.49, 0.52)
@@ -1959,9 +1912,7 @@ class SettingsApp:
                 self._test_speech_lbl.set_text(f"● Noise · {db:+.0f} dB")
         return True
 
-    # -------------------------------------------------------------------------
     # Tab 3: Dictionary
-    # -------------------------------------------------------------------------
     def _build_dictionary_panel(self):
         gtk = self.gtk
         scroller = gtk.ScrolledWindow()
@@ -2234,7 +2185,7 @@ class SettingsApp:
         sec.append(heading)
 
         self._dict_test_input = gtk.Entry()
-        self._dict_test_input.set_placeholder_text("Try a sentence (e.g. “i use pie torch and cube netties”)…")
+        self._dict_test_input.set_placeholder_text("Try a sentence (e.g. “push to git hub”)…")
         self._dict_test_input.add_css_class("wispo-entry")
         self._dict_test_input.connect("changed", self._update_dict_playground)
         sec.append(self._dict_test_input)
@@ -2266,9 +2217,7 @@ class SettingsApp:
         self._dict_test_output.add_css_class("dict-repl")
         self._dict_test_output.set_text(result)
 
-    # -------------------------------------------------------------------------
     # Tab 4: About
-    # -------------------------------------------------------------------------
     def _build_about_panel(self):
         import wispo
 
@@ -2282,7 +2231,6 @@ class SettingsApp:
         body.add_css_class("page-body")
         body.set_hexpand(True)
 
-        # App identity row
         identity = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=14)
         icon = self._make_brand_icon(pixel_size=44)
         icon.set_valign(gtk.Align.CENTER)
@@ -2324,7 +2272,6 @@ class SettingsApp:
 
         body.append(self._hairline())
 
-        # Community & Support link list
         links_sec = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4)
         heading = gtk.Label(label="Community & Support", xalign=0)
         heading.add_css_class("section-heading")
@@ -2381,9 +2328,7 @@ class SettingsApp:
             except Exception:
                 pass
 
-    # -------------------------------------------------------------------------
     # Shortcut Capture
-    # -------------------------------------------------------------------------
     def _stop_capture(self, *_args) -> bool:
         self._capture_stop.set()
         self._is_capturing_shortcut = False
@@ -2440,9 +2385,7 @@ class SettingsApp:
             self._ptt_status_lbl.set_visible(True)
         return False
 
-    # -------------------------------------------------------------------------
     # Settings Persistence
-    # -------------------------------------------------------------------------
     def _schedule_save(self, *_args) -> None:
         """Group rapid edits, especially slider motion, into one write and reload."""
         if self._restoring or self._footer is None:

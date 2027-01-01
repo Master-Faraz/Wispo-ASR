@@ -127,6 +127,7 @@ def test_unexpected_injection_exception_does_not_leak_text(caplog, capsys):
 
 def test_save_during_recording_reloads_only_after_release():
     import queue
+
     from wispo.config import AsrConfig
 
     config = Config()

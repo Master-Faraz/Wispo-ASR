@@ -10,8 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
-from wispo.config import project_root
 from wispo.asr.packs import LANGUAGES, TINYASR_LID, TINYASR_PAR, TINYASR_VAD
+from wispo.config import project_root
 from wispo.models import language_file
 
 _RATE = 16000
@@ -361,6 +361,7 @@ class TinyASREngine:
             self.stop()
 
     def stop(self) -> None:
+        """Release per-recording state while keeping the active model warm."""
         self._pending.clear()
         self._pending_samples = 0
         self._next_check = 3 * _RATE
@@ -371,6 +372,7 @@ class TinyASREngine:
         self.committed = self.partial = ""
 
     def close(self) -> None:
+        """Free the session before the model it references."""
         self.stop()
         if self.loaded:
             assert self._lib is not None

@@ -1,8 +1,7 @@
-"""Tray icon for the background process.
+"""Own the desktop service name and expose tray actions over session D-Bus.
 
-Ubuntu's app indicator extension watches org.kde.StatusNotifierItem. The
-icon name changes while recording and while the finished sentence is typed.
-A left click opens settings. The menu can also quit the process.
+The status thread handles requests from subsequent launches even when the
+desktop does not display a tray icon.
 """
 
 from __future__ import annotations

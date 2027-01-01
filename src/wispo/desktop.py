@@ -7,6 +7,8 @@ a terminal.
 
 from __future__ import annotations
 
+import logging
+import subprocess
 from pathlib import Path
 
 from wispo.paths import data_home
@@ -71,11 +73,9 @@ def install_icons(root: Path | str | None = None, icons_base: Path | None = None
             installed.append(out_file)
 
     try:
-        import subprocess
-
         subprocess.run(["gtk-update-icon-cache", "-q", "-t", str(base)], check=False, timeout=3)
-    except Exception:
-        pass
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logging.getLogger(__name__).debug("Icon cache refresh unavailable (%s)", type(exc).__name__)
 
     return installed
 
@@ -121,8 +121,9 @@ def install_desktop_entry(
     folder.mkdir(parents=True, exist_ok=True)
     try:
         install_icons(root)
-    except Exception:
-        pass
+    except Exception as exc:
+        # A failed optional icon export should leave the launcher usable.
+        logging.getLogger(__name__).warning("Could not install desktop icons (%s)", type(exc).__name__)
     path = folder / DESKTOP_ID
     entry_text = desktop_entry_text(python, root, command=command)
     path.write_text(entry_text, encoding="utf-8")
@@ -151,6 +152,7 @@ def set_autostart(enabled: bool, *, background: bool = False) -> None:
     import os
     import sys
     import tempfile
+
     from wispo.config import project_root
 
     path = autostart_path()

@@ -1,4 +1,4 @@
-"""`python -m wispo.benchmark`"""
+"""Run the WAV benchmark with python -m wispo.benchmark."""
 
 from wispo.cli import benchmark_main
 

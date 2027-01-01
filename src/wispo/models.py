@@ -1,4 +1,8 @@
-"""Downloadable ASR models and their local runtime files."""
+"""Download shared TinyASR files into the user profile.
+
+Verify compressed bytes before extraction and publish each finished file
+atomically so a cancelled download cannot look like an installed model.
+"""
 
 from __future__ import annotations
 

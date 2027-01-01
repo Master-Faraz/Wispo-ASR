@@ -1,1 +1,1 @@
-"""Microphone samples moving toward the speech detector."""
+"""Discover microphones, capture ALSA frames and filter quiet pauses."""

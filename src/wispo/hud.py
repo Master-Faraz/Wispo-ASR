@@ -1,19 +1,7 @@
-"""Floating Liquid-Glass Pill HUD overlay.
+"""Display microphone activity and provisional text without accepting clicks.
 
-A frameless, translucent floating pill displayed centered above the dock
-during speech recording and processing.
-
-Key Design Guarantees:
-- True 32-bit ARGB TrueColor transparency: ZERO square corners, only the rounded pill appears.
-- Centered directly above the desktop dock.
-- Liquid-glass translucent material with specular reflection, sheen, and drop shadow.
-- Glowing breathing listening dot on the left.
-- Real-time reactive audio waveform bars in the middle.
-- Minimal 'Listening' label.
-- 'Processing' with rippling wave-animated undulating dots during transcription.
-- Smooth ease-in / ease-out expand and contract animations when appearing/closing.
-- Zero interference with focused applications and text injection.
-- Complete click-through overlay (input region empty).
+The listener updates shared state under a lock. GTK draws that state and
+signals when the overlay has been hidden so text insertion can proceed.
 """
 
 from __future__ import annotations
@@ -21,7 +9,6 @@ from __future__ import annotations
 import math
 import sys
 import threading
-from typing import Optional
 
 try:
     import cairo
@@ -37,7 +24,7 @@ except ModuleNotFoundError:
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402 - select the GTK version before import
 
 
 class FloatingPillHUD:
@@ -60,20 +47,17 @@ class FloatingPillHUD:
         self._target_width = 264.0
         self._pill_height = 50.0
 
-        # Audio reactivity
         self._target_level = 0.0
         self._smoothed_level = 0.0
         self._bar_heights = [4.0] * self.NUM_BARS
 
-        # Time tracking for smooth animations
         self._pulse_time = 0.0
         self._wave_time = 0.0
-        self._anim_timer_id: Optional[int] = None
+        self._anim_timer_id: int | None = None
 
-        # GTK4 Window and Widgets
-        self._window: Optional[Gtk.Window] = None
-        self._box: Optional[Gtk.Box] = None
-        self._drawing_area: Optional[Gtk.DrawingArea] = None
+        self._window: Gtk.Window | None = None
+        self._box: Gtk.Box | None = None
+        self._drawing_area: Gtk.DrawingArea | None = None
 
         self._init_window()
 
@@ -116,7 +100,6 @@ class FloatingPillHUD:
                 Gtk.STYLE_PROVIDER_PRIORITY_USER,
             )
 
-        # Standalone toplevel window (never steals focus, click-through)
         self._window = Gtk.Window()
         self._window.add_css_class("floating-pill-window")
         self._window.set_decorated(False)
@@ -125,7 +108,6 @@ class FloatingPillHUD:
         self._window.set_focus_on_click(False)
         self._window.set_title("Wispo ASR HUD")
 
-        # Get screen height for vertical positioning above the dock
         monitor_h = 900
         if display:
             monitors = display.get_monitors()
@@ -133,16 +115,11 @@ class FloatingPillHUD:
                 geom = monitors.get_item(0).get_geometry()
                 monitor_h = geom.height
 
-        # Set window size to CANVAS_W x monitor_h:
-        # 1. CANVAS_W (340px) is drastically narrower than the full monitor width (1440/1920px),
-        #    which completely eliminates Mutter's Direct Scanout (direct scanout strictly requires
-        #    100% monitor resolution coverage).
-        # 2. Setting height to monitor_h allows GNOME Mutter to place the window anchored to the
-        #    monitor, so our bottom-aligned box positions the pill centered directly above the dock.
+        # Use the monitor height for bottom alignment while limiting the
+        # transparent surface to the width needed by the preview.
         self._window.set_default_size(self.CANVAS_W, monitor_h)
         self._window.set_resizable(False)
 
-        # Container box aligned at the bottom center directly above the dock
         self._box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self._box.set_valign(Gtk.Align.END)
         self._box.set_halign(Gtk.Align.CENTER)
@@ -157,7 +134,6 @@ class FloatingPillHUD:
         self._preview_label.add_css_class("wispo-preview")
         self._box.append(self._preview_label)
 
-        # Drawing Area for the liquid-glass pill
         self._drawing_area = Gtk.DrawingArea()
         self._drawing_area.set_content_width(self.CANVAS_W)
         self._drawing_area.set_content_height(self.CANVAS_H)
@@ -183,7 +159,6 @@ class FloatingPillHUD:
             if surface is not None:
                 surface.set_input_region(cairo.Region())
 
-    # --- Thread-Safe Public API ---
 
     def start_listening(self) -> None:
         """Call when the user presses and holds the hotkey."""
@@ -265,7 +240,6 @@ class FloatingPillHUD:
             self._window.close()
             self._window = None
 
-    # --- Animation Timer ---
 
     def _start_timer(self) -> None:
         if self._anim_timer_id is None:
@@ -293,7 +267,6 @@ class FloatingPillHUD:
             self._preview_label.set_text(preview)
             self._preview_label.set_visible(bool(preview))
 
-        # Animate progress
         if target_anim > self._anim_progress:
             self._anim_progress = min(target_anim, self._anim_progress + dt * 6.5)
         elif target_anim < self._anim_progress:
@@ -302,14 +275,11 @@ class FloatingPillHUD:
         # Smooth pill width interpolation between states
         self._current_width += (target_w - self._current_width) * 0.24
 
-        # Update times
         self._pulse_time += dt
         self._wave_time += dt
 
-        # Smooth audio level
         self._smoothed_level += (target_lvl - self._smoothed_level) * 0.38
 
-        # Update reactive waveform bars
         center_idx = (self.NUM_BARS - 1) / 2.0
         for i in range(self.NUM_BARS):
             dist = abs(i - center_idx) / center_idx
@@ -318,7 +288,6 @@ class FloatingPillHUD:
             target_h = 4.0 + (envelope * var * self._smoothed_level * 30.0)
             self._bar_heights[i] += (target_h - self._bar_heights[i]) * 0.40
 
-        # Redraw
         if self._drawing_area is not None:
             self._drawing_area.queue_draw()
 
@@ -329,10 +298,9 @@ class FloatingPillHUD:
 
         return True
 
-    # --- Cairo Rendering ---
 
     def _on_draw(self, drawing_area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
-        # Clear entire canvas to 100% transparent: ZERO square corners!
+        # Clear the previous frame, including the area outside a shrinking pill.
         cr.set_operator(cairo.OPERATOR_SOURCE)
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
         cr.paint()
@@ -412,7 +380,6 @@ class FloatingPillHUD:
         cr.fill()
         cr.restore()
 
-        # --- Content by State ---
         if state in ("listening", "closing"):
             # Glowing listening dot on the left
             dot_x = pill_x + 22.0
