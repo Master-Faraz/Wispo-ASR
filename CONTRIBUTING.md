@@ -111,7 +111,20 @@ The script rebuilds TinyASR if either native file is missing or the native build
 
 Both formats include the CPU runtime and license, documentation, screenshots, sample configuration and sample WAV. Speech packs stay outside the packages.
 
-### Build from a release tag
+### Publish a GitHub release
+
+Pushing to `main` runs the tests. Pushing a new stable tag such as `v1.0.2` **publishes a release**. Complete the [release checks](#release-checks) before pushing the tag.
+
+1. Merge the version changes and the [Release workflow](https://github.com/Master-Faraz/Wispo-ASR/blob/main/.github/workflows/release.yml) into `main`. Wait for both Ubuntu test jobs to pass.
+2. Check out the exact commit to release. Confirm that the tag matches the application version and that the tag does not already exist.
+3. Create and push just that tag. For example, for version 1.0.2 run `git tag v1.0.2` followed by `git push origin v1.0.2`.
+4. Watch **Actions → Release**. The workflow tests the tagged commit on both Ubuntu versions, builds TinyASR and the packages on Ubuntu 26.04, then publishes the Debian package, Linux archive and `SHA256SUMS` with generated release notes.
+
+**If the tag already exists without a release**, open **Actions → Release → Run workflow**. Select `main` as the workflow branch and enter the existing tag, for example `v1.0.1`. This also works for tags created before the workflow was added. The build uses the tagged source. Leave the existing tag in place.
+
+If an upload fails, check GitHub Releases for a partial draft before retrying. The workflow does not overwrite published releases.
+
+### Build locally from a release tag
 
 Use a fresh checkout of the intended tag for published packages. This keeps local edits, ignored native libraries and experimental files out of the release. After creating the tag for the version in `pyproject.toml`, run the following from the repository root.
 
