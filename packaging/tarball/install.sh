@@ -72,6 +72,8 @@ cp "${PAYLOAD_DIR}"/docs/*.md "${TARGET_DIR}/docs/"
 cp "${PAYLOAD_DIR}"/public/*.png "${TARGET_DIR}/public/"
 cp "${PAYLOAD_DIR}/LICENSE" "${TARGET_DIR}/" 2>/dev/null || true
 cp "${PAYLOAD_DIR}/requirements-runtime.txt" "${TARGET_DIR}/"
+# Merging wheel directories during an upgrade leaves obsolete packages on disk.
+rm -rf "${TARGET_DIR}/wheels"
 cp -a "${PAYLOAD_DIR}/wheels" "${TARGET_DIR}/"
 
 cp "${PAYLOAD_DIR}/native/build/libtinyasr.so" "${PAYLOAD_DIR}/native/build/TinyASR-LICENSE" "${TARGET_DIR}/native/build/"
@@ -102,7 +104,7 @@ install -m 755 "${PAYLOAD_DIR}/packaging/bin/wispo-asr" /usr/bin/wispo-asr
 
 # 5. Install icons
 echo "==> Generating application icons..."
-python3 -c "
+"${TARGET_DIR}/venv/bin/python" -c "
 from pathlib import Path
 from PIL import Image
 

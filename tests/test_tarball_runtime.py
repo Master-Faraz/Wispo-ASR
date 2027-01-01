@@ -14,6 +14,7 @@ def test_offline_tarball_requirements_are_pinned_to_uv_lock():
             pinned[name] = version
 
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-    locked = {package["name"]: package["version"] for package in lock["package"]}
-
-    assert pinned == {name: locked[name] for name in pinned}
+    packages = {package["name"]: package for package in lock["package"]}
+    # Checking only the listed pins would miss an omitted runtime dependency.
+    runtime = packages["wispo-asr"]["dependencies"]
+    assert pinned == {dep["name"]: packages[dep["name"]]["version"] for dep in runtime}

@@ -22,7 +22,7 @@ Start with the [architecture diagram](docs/architecture.md#component-map) to fin
 
 ## Set up a checkout
 
-Install [uv](https://docs.astral.sh/uv/) first. Wispo requires Python 3.12 or later. This checkout pins Python 3.14 for development. Use the system interpreter so the GTK bindings match Python.
+Install [uv](https://docs.astral.sh/uv/) first. CI uses uv 0.14.0. Wispo requires Python 3.12 or later. This checkout pins Python 3.14 for development. Use the system interpreter so the GTK bindings match Python.
 
 ```bash
 sudo apt update
@@ -73,7 +73,7 @@ Quit Wispo and exit that shell to return to your usual profile. The temporary di
 
 ## Run tests
 
-The GitHub workflow runs Ruff, shell syntax checks and pytest under a virtual display on Ubuntu. It uses the system Python for GTK and skips native recognition tests when their library or models are absent. To run the same lint checks locally, use `uvx ruff@0.17.8 check src tests scripts`. For a local test run without model downloads, use `uv run pytest -q -rs`.
+The GitHub workflow runs Ruff, shell syntax checks and pytest on Ubuntu 24.04 and 26.04. It uses each runner’s system Python for GTK and a virtual display for the UI tests. Native recognition tests skip when their library or models are absent. To run the same lint checks locally, use `uvx ruff@0.17.8 check src tests scripts`. For a local test run without model downloads, use `uv run pytest -q -rs`.
 
 For native coverage, build the engine and run these commands from the repository root. The download prepares English, the shared voice detector and TinyLID for the native tests. Your selected language stays unchanged.
 
@@ -101,12 +101,12 @@ sudo apt install dpkg-dev python3-pil
 bash scripts/package.sh
 ```
 
-The script rebuilds TinyASR if either native file is missing or the native build script is newer than the library. It replaces matching files in `dist/`. For version 1.0.0 it produces the following files.
+The script rebuilds TinyASR if either native file is missing or the native build script is newer than the library. It replaces matching files in `dist/`. For version 1.0.1 it produces the following files.
 
 | Output | Contents |
 | --- | --- |
-| `wispo-asr_1.0.0_amd64.deb` | APT package using system Python dependencies |
-| `wispo-asr-1.0.0-linux-x86_64.tar.gz` | Application, Python wheels, installer and uninstaller |
+| `wispo-asr_1.0.1_amd64.deb` | APT package using system Python dependencies |
+| `wispo-asr-1.0.1-linux-x86_64.tar.gz` | Application, Python wheels, installer and uninstaller |
 | `SHA256SUMS` | Digests of both packages |
 
 Both formats include the CPU runtime and license, documentation, screenshots, sample configuration and sample WAV. Speech packs stay outside the packages.

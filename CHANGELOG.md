@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 (unreleased)
 
+- Update the source lockfile and offline archive to NumPy 2.6.0, Pillow 13.0.0 and PyYAML 6.0.5. The archive installer now generates icons with the bundled Pillow. The Debian package continues to use distribution libraries.
+- Test on Ubuntu 24.04 and 26.04 with uv 0.14.0 and pytest 9.2.0.
 - Fall back to the default ALSA input when automatic microphone discovery cannot run or times out. Keep the default choices available in Settings.
 - Include both README screenshots in new Debian packages and Linux archives.
 - Add a contributor guide to the source tree, architecture and execution flow, alongside issue forms and automated Linux checks.
